@@ -752,3 +752,134 @@ final class MusicLibraryTests: XCTestCase {
         XCTAssertGreaterThan(pcm.map(abs).max() ?? 0, 0.01)
     }
 }
+
+// MARK: - Mini-games and ZMF Originals
+
+final class GameEngineTests: XCTestCase {
+    let players = [GamePlayer(id: "u", name: "You", isUser: true), GamePlayer(id: "a", name: "Nova", skill: 0.9),
+                   GamePlayer(id: "b", name: "Rex", skill: 0.2)]
+
+    func testTwentyGamesEachHaveContentRulesAndFinish() {
+        XCTAssertEqual(GameKind.allCases.count, 20)
+        for k in GameKind.allCases {
+            XCTAssertFalse(GameContent.prompts(k).isEmpty, "\(k) has no content")
+            XCTAssertFalse(k.rules.isEmpty)
+            XCTAssertGreaterThan(k.countdownSeconds, 0)
+            let s = GameSession.autoPlay(k, players: players, seed: 42)
+            XCTAssertEqual(s.phase, .finished, "\(k) did not finish")
+            XCTAssertEqual(s.events.count, s.roundCount * players.count, "\(k) turn count")
+            XCTAssertFalse(s.winners.isEmpty)
+            let script = GameScript.lines(s, hostID: "host")
+            XCTAssertTrue(script.contains(.effect(.applause)))
+        }
+    }
+
+    func testExactAnswerScoringAndTurns() {
+        var s = GameSession(kind: .rapidFire, players: players, rounds: 2, seed: 3)
+        let answer = s.currentPrompt!.answers[0]
+        XCTAssertEqual(s.currentPlayer?.id, "u")
+        XCTAssertEqual(s.submit(answer.uppercased()).points, 1)
+        XCTAssertEqual(s.currentPlayer?.id, "a")
+        XCTAssertEqual(s.submit("definitely wrong").points, 0)
+        s.submit("")
+        XCTAssertEqual(s.phase, .roundComplete)
+        XCTAssertEqual(s.submit("late").points, 0, "answers are refused between rounds")
+        s.nextRound()
+        XCTAssertEqual(s.phase, .answering)
+        XCTAssertEqual(s.scores["u"], 1)
+    }
+
+    func testMajorityMatchupBluffAndWager() {
+        var w = GameSession(kind: .wouldYouRather, players: players, rounds: 1, seed: 1)
+        let opts = w.currentPrompt!.options
+        w.submit(opts[0]); w.submit(opts[0]); w.submit(opts[1])
+        XCTAssertEqual(w.scores["u"], 1); XCTAssertEqual(w.scores["a"], 1); XCTAssertEqual(w.scores["b"], 0)
+
+        XCTAssertTrue(GameContent.beats("Flight", "Invisibility"))
+        XCTAssertFalse(GameContent.beats("Invisibility", "Flight"))
+        var m = GameSession(kind: .superpowerShowdown, players: Array(players.prefix(2)), rounds: 1, seed: 1)
+        m.submit("Flight"); m.submit("Invisibility")
+        XCTAssertEqual(m.scores["u"], 2); XCTAssertEqual(m.scores["a"], 0)
+
+        var b = GameSession(kind: .truthOrBluff, players: [players[0]], rounds: 1, seed: 9)
+        let truth = b.currentPrompt!.answers[0]
+        XCTAssertEqual(b.submit(truth == "true" ? "True" : "Bluff").points, 1)
+
+        var f = GameSession(kind: .finalQuestion, players: [players[0]], rounds: 1, seed: 1)
+        f.scores["u"] = 5
+        XCTAssertEqual(f.submit("no idea", wager: 100).points, -5, "wager is capped at the current score")
+    }
+
+    func testCountChainSurveyAndWrongAnswers() {
+        var c = GameSession(kind: .fiveSecondChallenge, players: [players[0]], rounds: 1, seed: 2)
+        let a = c.currentPrompt!.answers
+        XCTAssertEqual(c.submit("\(a[0]), \(a[2]) and \(a[4])").points, 2)
+
+        var st = GameSession(kind: .storyChain, players: [players[0]], rounds: 1, seed: 2)
+        let word = st.currentPrompt!.extra[0]
+        XCTAssertEqual(st.submit("Then the \(word) started glowing brightly.").points, 2)
+
+        var sv = GameSession(kind: .surveyShowdown, players: [players[0]], rounds: 1, seed: 2)
+        let top = sv.currentPrompt!
+        XCTAssertEqual(sv.submit(top.answers[0]).points, top.points[0])
+
+        var wr = GameSession(kind: .wrongAnswersOnly, players: [players[0]], rounds: 1, seed: 2)
+        XCTAssertEqual(wr.submit(wr.currentPrompt!.answers[0]).points, 0, "the real answer scores zero")
+    }
+
+    func testWhisperChallengeScoresBySimilarity() {
+        var s = GameSession(kind: .whisperChallenge, players: Array(players.prefix(2)), rounds: 1, seed: 5)
+        let phrase = s.currentPrompt!.answers[0]
+        s.submit(phrase); s.submit(phrase)
+        XCTAssertEqual(s.scores["u"], 3)
+    }
+
+    func testTalkShowSlateAndPlanner() {
+        XCTAssertEqual(ShowSlate.shows.count, 12)
+        XCTAssertEqual(ShowSlate.show("S01")?.title, "Late Night with Zachary")
+        let show = ShowSlate.show("S05")!
+        XCTAssertTrue(show.isSimulation)
+        let cast = [CastMember(name: "Zachary", role: .host, voiceID: "system")] +
+            show.guests.map { CastMember(id: $0.id, name: $0.name, role: .guest, voiceID: "system", isSimulation: $0.isSimulation) }
+        var memory = EpisodeMemory(showID: show.id)
+        memory.record(.init(season: 1, episode: 1, topic: "summer movies", guests: ["Rex Hammer"]))
+        memory.record(.init(season: 1, episode: 2, topic: "award shows", guests: ["Rex Hammer"]))
+        XCTAssertEqual(memory.nextEpisode(season: 1), 3)
+        XCTAssertEqual(memory.recurringGuests, ["Rex Hammer"])
+        let doc = TalkShowPlanner.plan(show, topic: "game night snacks", cast: cast, season: 1, episode: 3, memory: memory)
+        XCTAssertTrue(doc.isSimulation)
+        XCTAssertNotNil(doc.disclosure)
+        XCTAssertEqual(doc.segments.first?.musicCue, .openingTheme)
+        XCTAssertEqual(doc.segments.last?.musicCue, .closingTheme)
+        XCTAssertTrue(doc.segments.contains { $0.effect == .applause })
+        XCTAssertTrue(doc.segments.contains { $0.text.contains("Final scores") }, "the game segment is played, not scripted")
+        for s in doc.segments where s.kind == .dialogue { XCTAssertNotNil(doc.member(s.speakerID)) }
+        let planned = doc.segments.map(\.plannedSeconds).reduce(0, +)
+        XCTAssertGreaterThan(planned, 0.6 * show.runtimeMinutes * 60)
+    }
+}
+
+final class StoryWorldTests: XCTestCase {
+    func testSixCollectionsWithChapteredStarters() {
+        XCTAssertEqual(StoryWorld.collections.count, 6)
+        for c in StoryWorld.collections where !c.isInteractive {
+            let chapters = ManuscriptParser.chapters(in: c.starter.manuscript)
+            XCTAssertEqual(chapters.count, c.starter.chapters.count, c.title)
+        }
+    }
+
+    func testInteractiveStoryIsAValidGraph() {
+        let story = InteractiveStory.midnightHotel
+        XCTAssertTrue(story.isValid)
+        XCTAssertGreaterThanOrEqual(story.endings.count, 3)
+        var s = InteractiveSession(story)
+        XCTAssertFalse(s.choose(9))
+        XCTAssertTrue(s.choose(1))   // stairs
+        XCTAssertTrue(s.choose(0))   // closet
+        XCTAssertTrue(s.choose(0))   // help the ghost
+        XCTAssertTrue(s.node!.isEnding)
+        XCTAssertEqual(s.path, ["start", "stairs", "closet", "helpGhost"])
+        s.restart()
+        XCTAssertEqual(s.current, "start")
+    }
+}
