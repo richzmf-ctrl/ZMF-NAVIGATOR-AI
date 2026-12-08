@@ -16,6 +16,7 @@ struct StudioView: View {
                         tile("ZMF After Dark", "ASMR studio: whispers, triggers, sleep sessions", "moon.zzz.fill", AfterDarkView())
                         tile("Final Cut Productions", "Every production, segment by segment", "film.stack", ProductionListView())
                         tile("Podcast Studio", "1–20 speaker AI podcasts", "mic.fill", PodcastStudioView())
+                        tile("ZMF Music", "Your library, playlists and original collections", "music.note.house.fill", MusicHomeView())
                         tile("Music Studio", "Original procedural instrumentals", "pianokeys", MusicStudioView())
                         tile("Audiobook Studio", "Full-cast audiobooks from your books", "book.fill", AudiobookLibraryView())
                     }

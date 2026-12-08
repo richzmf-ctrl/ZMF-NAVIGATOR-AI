@@ -45,6 +45,8 @@ final class AppModel {
     let travel: TravelModel
     let jarvis: JarvisModel
     let productions: ProductionStore
+    let library: MusicLibraryStore
+    let appleMusic: AppleMusicProvider
     let finalCut: FinalCutEngine
     let container: ModelContainer
 
@@ -79,6 +81,10 @@ final class AppModel {
         self.audiobooks = AudiobookModel(renderer: renderer, audio: audio, resources: resources, settings: settings)
         self.travel = TravelModel(settings: settings, location: location)
         self.jarvis = JarvisModel(llm: llm, settings: settings)
+        let library = MusicLibraryStore(audio: audio)
+        self.library = library
+        self.appleMusic = AppleMusicProvider()
+        audio.onItemStarted = { [weak library] item in library?.didStart(item) }
         let productions = ProductionStore()
         self.productions = productions
         self.finalCut = FinalCutEngine(store: productions, renderer: renderer, resources: resources, llm: llm, settings: settings)

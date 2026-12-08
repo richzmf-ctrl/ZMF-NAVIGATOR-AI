@@ -15,11 +15,13 @@ public struct SeededRandom: RandomNumberGenerator, Sendable {
 
 public enum MusicPreset: String, Codable, Sendable, CaseIterable, Identifiable {
     case pop, cinematic, christmas, romantic, electronic, acoustic, orchestral, ambient, roadTrip, relaxation
+    case country, broadway, world
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
         case .roadTrip: return "Road Trip"
+        case .world: return "World"
         default: return rawValue.capitalized
         }
     }
@@ -36,10 +38,13 @@ public enum MusicPreset: String, Codable, Sendable, CaseIterable, Identifiable {
         case .ambient: return 60...76
         case .roadTrip: return 104...122
         case .relaxation: return 58...70
+        case .country: return 88...112
+        case .broadway: return 92...132
+        case .world: return 90...116
         }
     }
 
-    var prefersMinor: Bool { self == .cinematic || self == .orchestral || self == .ambient }
+    var prefersMinor: Bool { self == .cinematic || self == .orchestral || self == .ambient || self == .world }
 
     /// Chord progressions as scale degrees (0-based).
     var progressions: [[Int]] {
@@ -51,6 +56,9 @@ public enum MusicPreset: String, Codable, Sendable, CaseIterable, Identifiable {
         case .electronic: return [[0, 0, 5, 3], [5, 3, 0, 4], [0, 4, 5, 3]]
         case .acoustic: return [[0, 3, 0, 4], [0, 4, 5, 3], [3, 0, 4, 4]]
         case .ambient, .relaxation: return [[0, 3, 0, 3], [0, 5, 3, 0], [3, 4, 0, 0]]
+        case .country: return [[0, 3, 4, 0], [0, 0, 3, 4], [0, 4, 5, 3]]
+        case .broadway: return [[0, 5, 1, 4], [0, 2, 3, 4], [3, 4, 2, 5]]
+        case .world: return [[0, 6, 5, 6], [0, 3, 6, 0], [0, 5, 6, 4]]
         }
     }
 
@@ -66,6 +74,9 @@ public enum MusicPreset: String, Codable, Sendable, CaseIterable, Identifiable {
         case .ambient: return (.bell, .pad, .bass, false)
         case .roadTrip: return (.softSaw, .organ, .bass, true)
         case .relaxation: return (.piano, .pad, .bass, false)
+        case .country: return (.pluck, .organ, .bass, true)
+        case .broadway: return (.piano, .strings, .bass, true)
+        case .world: return (.bell, .pluck, .bass, true)
         }
     }
 }

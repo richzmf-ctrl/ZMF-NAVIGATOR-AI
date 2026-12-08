@@ -131,6 +131,9 @@ struct MusicStudioView: View {
                         if m.isRendering { ProgressView() } else { Label("Render & play", systemImage: "play.fill") }
                     }
                     if let wav = m.wavURL { ShareLink("Export WAV", item: wav) }
+                    if let wav = m.wavURL, let c = m.composition {
+                        Button("Save to ZMF Music library") { app.library.addStudioTrack(wav: wav, midi: m.midiURL, composition: c) }
+                    }
                     if let mid = m.midiURL { ShareLink("Export MIDI", item: mid) }
                 }
                 Section {
@@ -140,6 +143,10 @@ struct MusicStudioView: View {
                         Text("Lyrics need the on-device model: \(app.llm.availability.message)").font(.caption)
                     }
                     if !m.lyrics.isEmpty { Text(m.lyrics).font(.callout).textSelection(.enabled) }
+                    if !m.lyrics.isEmpty {
+                        Text("Lyrics are text only. No singing model is installed, so the instrumental is not sung — this is not a finished song.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                 } header: { Text("Lyrics") } footer: {
                     Text("Instrumentals come from ZMF's procedural engine (music theory + software synth). Singing synthesis isn't included in v0.1.")
                 }

@@ -698,3 +698,57 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(Set(ids).count, ids.count)
     }
 }
+
+// MARK: - ZMF Music library
+
+final class MusicLibraryTests: XCTestCase {
+    func testAlbumsArtistsAndPlaylists() {
+        var a = LibraryTrack(title: "B", artist: "Zed", album: "One", trackNumber: 2, duration: 100, fileName: "b.mp3")
+        a.isFavorite = true
+        let b = LibraryTrack(title: "A", artist: "Zed", album: "One", trackNumber: 1, duration: 80, fileName: "a.mp3")
+        let c = LibraryTrack(title: "C", artist: "Amy", album: "Two", duration: 60, fileName: "c.flac")
+        var lib = MusicLibraryIndex(tracks: [a, b, c])
+        XCTAssertEqual(lib.albums.count, 2)
+        XCTAssertEqual(lib.albums.first { $0.title == "One" }?.tracks.map(\.title), ["A", "B"])
+        XCTAssertEqual(lib.artists.map(\.name), ["Amy", "Zed"])
+        XCTAssertEqual(lib.favorites.map(\.title), ["B"])
+        XCTAssertEqual(lib.search("amy").map(\.title), ["C"])
+        let p = Playlist(name: "Mix")
+        lib.playlists.append(p)
+        lib.addToPlaylist(p.id, tracks: [a.id, c.id, a.id])
+        XCTAssertEqual(lib.playlists[0].trackIDs, [a.id, c.id])
+        lib.movePlaylistTrack(p.id, from: 1, to: 0)
+        XCTAssertEqual(lib.playlists[0].trackIDs, [c.id, a.id])
+        lib.remove(c.id)
+        XCTAssertEqual(lib.playlists[0].trackIDs, [a.id])
+        lib.markPlayed(a.id)
+        XCTAssertEqual(lib.recentlyPlayed.map(\.id), [a.id])
+    }
+
+    func testLenientTrackDecoding() throws {
+        let json = #"{"tracks":[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","fileName":"x.mp3"}],"playlists":[],"schemaVersion":1}"#
+        let lib = try JSONDecoder().decode(MusicLibraryIndex.self, from: Data(json.utf8))
+        XCTAssertEqual(lib.tracks.first?.title, "x.mp3")
+        XCTAssertEqual(lib.tracks.first?.artist, "Unknown Artist")
+    }
+
+    func testFileNameMetadataAndFormats() {
+        let m = FileNameMetadata.parse("03 - The Band - Night Song.mp3")
+        XCTAssertEqual(m.track, 3)
+        XCTAssertEqual(m.artist, "The Band")
+        XCTAssertEqual(m.title, "Night Song")
+        XCTAssertTrue(MusicLibraryIndex.isSupported("song.FLAC"))
+        XCTAssertFalse(MusicLibraryIndex.isSupported("notes.txt"))
+    }
+
+    func testCollectionsAreCompleteAndDeterministic() {
+        XCTAssertEqual(MusicCollections.all.map(\.code), (1...15).map { String(format: "M%02d", $0) })
+        for c in MusicCollections.all { XCTAssertNotNil(c.note, "\(c.code) must disclose that it is instrumental") }
+        let c = MusicCollections.collection("M07")!
+        XCTAssertEqual(c.request(2), c.request(2))
+        let comp = ProceduralComposer.compose(c.request(0, seconds: 20))
+        XCTAssertTrue(comp.preset == .country || comp.preset == .acoustic)
+        let pcm = MusicRenderer.render(comp, sampleRate: 22_050, maxSeconds: 4)
+        XCTAssertGreaterThan(pcm.map(abs).max() ?? 0, 0.01)
+    }
+}
