@@ -1,0 +1,67 @@
+name: ZMFNavigator
+options:
+  bundleIdPrefix: com.zmfstudios
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+packages:
+  ZMFCore:
+    path: Packages/ZMFCore
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    exactVersion: 0.18.6
+targets:
+  ZMFNavigator:
+    type: application
+    platform: iOS
+    sources:
+      - path: ZMFNavigator
+    dependencies:
+      - package: ZMFCore
+      - package: FluidAudio
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zmfstudios.navigator
+        PRODUCT_NAME: ZMFNavigator
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        INFOPLIST_FILE: ZMFNavigator/App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: ZMFNavigator/App/ZMFNavigator.entitlements
+        SUPPORTS_MACCATALYST: NO
+    info:
+      path: ZMFNavigator/App/Info.plist
+      properties:
+        CFBundleDisplayName: ZMF Navigator
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes:
+          - audio
+          - location
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: false
+        NSLocationWhenInUseUsageDescription: ZMF Navigator uses your location to show where you are, find routes and give turn-by-turn directions.
+        NSLocationAlwaysAndWhenInUseUsageDescription: During active navigation ZMF Navigator keeps using your location in the background so guidance continues when the screen is off. It stops when navigation ends.
+        NSMicrophoneUsageDescription: The microphone records voice samples you authorize for the Voice Lab and voice commands for J.A.R.V.I.S. Audio stays on this iPhone.
+        NSSpeechRecognitionUsageDescription: Speech is transcribed on this iPhone (on-device recognition only) for voice commands and voice-profile transcripts.
+        NSFaceIDUsageDescription: Face ID can lock ZMF Navigator so only you can open your voice profiles and data.
+        NSAppleMusicUsageDescription: Lets you pick songs you own for personal playback.
