@@ -35,6 +35,7 @@ struct ProfileView: View {
                     }
                     Text(s.processingPreset.summary).font(.caption).foregroundStyle(.secondary)
                     ResourceStatusView()
+                    NavigationLink("Voice Diagnostics") { VoiceDiagnosticsView() }
                     NavigationLink("Offline Center") { OfflineCenterView() }
                 }
                 Section("Privacy") {
@@ -61,14 +62,15 @@ struct ProfileView: View {
 struct ResourceStatusView: View {
     @Environment(AppModel.self) private var app
     var body: some View {
-        let c = app.resources.conditions
+        let c = app.power.conditions
+        let memory = c.availableMemoryMB.map { "≈ \(Int($0)) MB" } ?? "unknown"
         VStack(alignment: .leading, spacing: 4) {
-            Text("Thermal: \(String(describing: c.thermal)) · Battery: \(c.batteryLevel < 0 ? "?" : "\(Int(c.batteryLevel * 100))%")\(c.isCharging ? " ⚡︎" : "")\(c.lowPowerMode ? " · Low Power" : "")")
-            Text("Free memory ≈ \(Int(c.availableMemoryMB)) MB · Free storage ≈ \(Int(c.freeStorageMB / 1024)) GB")
+            Text("Power mode: \(app.power.mode.displayName) · \(c.batteryDescription)\(c.lowPowerMode ? " · Low Power Mode" : "")")
+            Text("Thermal: \(ThermalLevelText.name(c.thermal)) · Free memory \(memory) · Free storage ≈ \(Int(c.freeStorageMB / 1024)) GB")
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
-        .onAppear { app.resources.sample() }
+        .onAppear { app.power.refresh() }
     }
 }
 

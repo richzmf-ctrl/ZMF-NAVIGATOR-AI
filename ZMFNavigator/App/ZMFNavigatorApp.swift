@@ -15,7 +15,7 @@ struct ZMFNavigatorApp: App {
                 .onAppear { app.location.start() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background, app.settings.biometricLock { app.isLocked = true }
-                    if phase == .active { app.llm.refresh(); app.resources.sample(); consumeIntent() }
+                    if phase == .active { app.llm.refresh(); app.power.refresh(); consumeIntent() }
                 }
         }
         .modelContainer(app.container)

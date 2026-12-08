@@ -47,10 +47,10 @@ final class VoiceLabModel {
 
     let store: VoiceProfileStore
     let renderer: SpeechRenderer
-    let resources: ResourceMonitor
+    let resources: AIResourceManager
     let settings: AppSettings
 
-    init(store: VoiceProfileStore, renderer: SpeechRenderer, resources: ResourceMonitor, settings: AppSettings) {
+    init(store: VoiceProfileStore, renderer: SpeechRenderer, resources: AIResourceManager, settings: AppSettings) {
         self.store = store
         self.renderer = renderer
         self.resources = resources
@@ -123,8 +123,10 @@ final class VoiceLabModel {
     func buildProfile() async {
         error = nil
         guard !clips.isEmpty else { error = "Add at least one recording."; return }
-        if !PocketTTSEngine.hasDownloadedFiles && !settings.allowModelDownloads {
-            error = "The Pocket TTS model isn't installed and model downloads are turned off (Profile ▸ Privacy)."
+        if !PocketTTSEngine.isFullyInstalled && !settings.allowModelDownloads {
+            error = PocketTTSEngine.hasDownloadedFiles
+                ? "Voice encoder model is missing and model downloads are turned off. Turn on downloads in Settings ▸ Privacy, then run Repair Voice Engine."
+                : "The Pocket TTS model isn't installed and model downloads are turned off. Turn on downloads in Settings ▸ Privacy."
             return
         }
         isWorking = true
@@ -142,8 +144,9 @@ final class VoiceLabModel {
                 }
                 let report = ReferenceAudioAnalyzer.analyze(ref, sampleRate: PocketTTSEngine.sampleRate)
                 if firstReport == nil || style == "default" { firstReport = report }
-                status = PocketTTSEngine.hasDownloadedFiles ? "Creating voice conditioning on device (\(style))…" : "Downloading Pocket TTS model (one time, ~770 MB)…"
-                let data = try await resources.run(.voiceCloning, preset: settings.processingPreset == .travel ? .balanced : settings.processingPreset) {
+                status = PocketTTSEngine.isFullyInstalled ? "Creating voice conditioning on device (\(style))…"
+                    : (PocketTTSEngine.hasDownloadedFiles ? "Downloading the voice encoder (one time)…" : "Downloading Pocket TTS model and voice encoder (one time, ~770 MB)…")
+                let data = try await resources.run(.voiceCloning, size: .short, label: "Voice enrollment") {
                     try await PocketTTSEngine.shared.cloneVoice(samples24k: ref)
                 }
                 let condName = "conditioning-\(style).bin"

@@ -35,7 +35,8 @@ final class AppModel {
     let navigation: NavigationSession
     let llm: LocalLanguageModel
     let transcriber: LocalTranscriber
-    let resources: ResourceMonitor
+    let power: PowerManagementService
+    let resources: AIResourceManager
     let voiceLab: VoiceLabModel
     let radio: RadioModel
     let podcasts: PodcastModel
@@ -54,7 +55,8 @@ final class AppModel {
         let audio = AudioCoordinator()
         let voices = VoiceProfileStore()
         let renderer = SpeechRenderer(store: voices)
-        let resources = ResourceMonitor()
+        let power = PowerManagementService()
+        let resources = AIResourceManager(power: power, settings: settings)
         let llm = LocalLanguageModel()
         let navigation = NavigationSession(location: location, audio: audio, renderer: renderer, settings: settings)
         self.settings = settings
@@ -66,6 +68,7 @@ final class AppModel {
         self.navigation = navigation
         self.llm = llm
         self.transcriber = LocalTranscriber()
+        self.power = power
         self.resources = resources
         self.voiceLab = VoiceLabModel(store: voices, renderer: renderer, resources: resources, settings: settings)
         self.radio = RadioModel(llm: llm, renderer: renderer, audio: audio, resources: resources, settings: settings)
@@ -80,7 +83,14 @@ final class AppModel {
         } else {
             self.container = try! ModelContainer(for: SavedPlace.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         }
-        resources.isNavigating = { [weak navigation] in navigation?.isGuiding ?? false }
+        power.isNavigating = { [weak navigation] in navigation?.isGuiding ?? false }
+        // Model releasers: free memory for the job about to run, or everything on a memory warning.
+        resources.releasers.append { workload in
+            if workload != .voiceCloning && workload != .speechSynthesis { await PocketTTSEngine.shared.unload() }
+        }
+        resources.releasers.append { [weak llm] workload in
+            if workload != .languageModel { llm?.releaseSession() }
+        }
     }
 
     /// True while driving with guidance active: creation tools are disabled.

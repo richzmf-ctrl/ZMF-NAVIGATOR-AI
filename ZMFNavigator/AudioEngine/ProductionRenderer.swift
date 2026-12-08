@@ -7,7 +7,7 @@ import ZMFCore
 @MainActor
 struct ProductionRenderer {
     let renderer: SpeechRenderer
-    let resources: ResourceMonitor
+    let resources: AIResourceManager
     let settings: AppSettings
     static let outputRate = 24_000
 
@@ -35,7 +35,7 @@ struct ProductionRenderer {
             } else {
                 let voice = renderer.selection(for: line.voiceID)
                 let text = settings.pronunciation.apply(to: line.text)
-                audio = try await resources.run(.speechSynthesis, preset: settings.processingPreset) {
+                audio = try await resources.run(.speechSynthesis, size: .production, label: "Rendering \(line.speaker)") {
                     try await renderer.render(text, voice: voice, usage: usage, rate: settings.speechRate)
                 }
                 audio = audio.resampled(to: Self.outputRate)

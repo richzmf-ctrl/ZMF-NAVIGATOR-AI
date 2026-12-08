@@ -37,6 +37,11 @@ final class LocalLanguageModel {
 
     init() { refresh() }
 
+    /// Called by the AI resource manager before other heavy work. Each generation
+    /// uses a short-lived session and iOS manages the system model's memory, so
+    /// ZMF holds nothing to release between jobs.
+    func releaseSession() {}
+
     func refresh() {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {

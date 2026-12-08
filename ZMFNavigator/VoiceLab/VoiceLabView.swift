@@ -67,6 +67,7 @@ struct VoiceLabView: View {
             Section {
                 Button { lab.reset(); showWizard = true } label: { Label("Create a cloned voice", systemImage: "plus.circle.fill") }
                 Button { showSystemVoice = true } label: { Label("Add an iOS or Personal Voice profile", systemImage: "waveform") }
+                NavigationLink { VoiceDiagnosticsView() } label: { Label("Voice Diagnostics", systemImage: "stethoscope") }
                 HStack {
                     Text("Apple Personal Voice")
                     Spacer()
@@ -126,7 +127,12 @@ struct CloneWizard: View {
                 case .review: review(lab)
                 }
                 if !lab.status.isEmpty { Section { HStack { if lab.isWorking { ProgressView() }; Text(lab.status).font(.caption) } } }
-                if let e = lab.error { Section { Text(e).foregroundStyle(ZMFTheme.warning) } }
+                if let e = lab.error {
+                    Section {
+                        Text(e).foregroundStyle(ZMFTheme.warning)
+                        NavigationLink("Open Voice Diagnostics") { VoiceDiagnosticsView() }
+                    }
+                }
             }
             .navigationTitle("Voice Lab")
             .toolbar {
@@ -242,8 +248,8 @@ struct CloneWizard: View {
 
     @ViewBuilder private func build(_ lab: VoiceLabModel) -> some View {
         Section("3 · Build on device") {
-            if !PocketTTSEngine.hasDownloadedFiles {
-                NoticeBanner(symbol: "arrow.down.circle", text: "First use downloads the Pocket TTS Core ML models (~770 MB) from Hugging Face. After that, cloning and speech work offline. Inference never leaves this iPhone.")
+            if !PocketTTSEngine.isFullyInstalled {
+                NoticeBanner(symbol: "arrow.down.circle", text: "First use downloads the Pocket TTS Core ML models and voice encoder (~770 MB) from Hugging Face. After that, cloning and speech work offline. Inference never leaves this iPhone.")
             }
             Button {
                 Task { await lab.buildProfile() }

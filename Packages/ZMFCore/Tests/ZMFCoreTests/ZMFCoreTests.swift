@@ -421,13 +421,96 @@ final class AssistantTests: XCTestCase {
         if case .conversation = CommandParser.parse("Tell me about the Grand Canyon") {} else { XCTFail() }
     }
 
-    func testResourcePolicy() {
-        let hot = DeviceConditions(thermal: .critical)
-        XCTAssertFalse(ResourcePolicy.decide(.languageModel, preset: .studio, conditions: hot).allowed)
-        let driving = DeviceConditions(isNavigating: true)
-        XCTAssertFalse(ResourcePolicy.decide(.voiceCloning, preset: .travel, conditions: driving).allowed)
-        XCTAssertTrue(ResourcePolicy.decide(.speechSynthesis, preset: .travel, conditions: driving).allowed)
-        XCTAssertFalse(ResourcePolicy.decide(.languageModel, preset: .balanced, conditions: DeviceConditions(), activeLargeModels: 1).allowed)
+    // MARK: Power policy (V0.2.0 battery bug regression tests)
+
+    func testLowPowerModeDoesNotBlockCloning() {
+        // V0.1 bug: Low Power Mode with a full battery refused cloning with "Low battery".
+        let c = DeviceConditions(battery: 0.92, charge: .unplugged, lowPowerMode: true)
+        for preset in ProcessingPreset.allCases {
+            let d = PowerPolicy.decide(.voiceCloning, size: .short, preset: preset, conditions: c)
+            XCTAssertTrue(d.allowed, "\(preset) blocked cloning: \(d.reason ?? "")")
+            XCTAssertEqual(d.mode, .eco)
+            XCTAssertFalse((d.reason ?? "").lowercased().contains("low battery"))
+        }
+    }
+
+    func testUnknownBatteryIsNotLowBattery() {
+        XCTAssertNil(BatteryInterpretation.fraction(fromRaw: -1))
+        XCTAssertEqual(BatteryInterpretation.fraction(fromRaw: 0.75), 0.75)
+        XCTAssertEqual(BatteryInterpretation.percent(0.75), 75)
+        let c = DeviceConditions(battery: nil, charge: .unknown)
+        XCTAssertEqual(PowerPolicy.mode(c), .unknownBattery)
+        XCTAssertTrue(PowerPolicy.decide(.voiceCloning, size: .short, preset: .balanced, conditions: c).allowed)
+        XCTAssertTrue(PowerPolicy.decide(.speechSynthesis, size: .production, preset: .balanced, conditions: c).allowed)
+        XCTAssertEqual(c.batteryDescription, "Battery information is unavailable")
+    }
+
+    func testBatteryModes() {
+        XCTAssertEqual(PowerPolicy.mode(DeviceConditions(battery: 0.8)), .normal)
+        XCTAssertEqual(PowerPolicy.mode(DeviceConditions(battery: 0.25)), .eco)
+        XCTAssertEqual(PowerPolicy.mode(DeviceConditions(battery: 0.10)), .critical)
+        XCTAssertEqual(PowerPolicy.mode(DeviceConditions(battery: 0.10, charge: .charging)), .charging)
+        XCTAssertEqual(PowerPolicy.mode(DeviceConditions(battery: 1, charge: .full)), .charging)
+        let critical = DeviceConditions(battery: 0.08)
+        XCTAssertTrue(PowerPolicy.decide(.voiceCloning, size: .short, preset: .balanced, conditions: critical).allowed)
+        let prod = PowerPolicy.decide(.speechSynthesis, size: .production, preset: .balanced, conditions: critical)
+        XCTAssertEqual(prod.verdict, .pause)
+        XCTAssertTrue(prod.reason!.contains("8%"))
+        XCTAssertTrue(PowerPolicy.decide(.speechSynthesis, size: .production, preset: .balanced,
+                                         conditions: DeviceConditions(battery: 0.08, charge: .charging)).allowed)
+        // Eco preset no longer requires charging.
+        XCTAssertTrue(PowerPolicy.decide(.voiceCloning, size: .short, preset: .eco, conditions: DeviceConditions(battery: 0.5)).allowed)
+        // Configurable thresholds.
+        let t = PowerThresholds(ecoBelow: 0.5, criticalBelow: 0.2)
+        XCTAssertEqual(PowerPolicy.mode(DeviceConditions(battery: 0.4), thresholds: t), .eco)
+    }
+
+    func testThermalProtection() {
+        let critical = DeviceConditions(thermal: .critical)
+        XCTAssertEqual(PowerPolicy.decide(.voiceCloning, size: .short, preset: .studio, conditions: critical).verdict, .pause)
+        let serious = DeviceConditions(thermal: .serious)
+        XCTAssertEqual(PowerPolicy.decide(.speechSynthesis, size: .production, preset: .studio, conditions: serious).verdict, .pause)
+        let short = PowerPolicy.decide(.voiceCloning, size: .short, preset: .balanced, conditions: serious)
+        XCTAssertTrue(short.allowed)
+        XCTAssertGreaterThanOrEqual(short.throttleSeconds, 2)
+    }
+
+    func testMemoryAndStorageAdmission() {
+        let lowMem = DeviceConditions(availableMemoryMB: 300)
+        let d = PowerPolicy.decide(.voiceCloning, size: .short, preset: .balanced, conditions: lowMem)
+        XCTAssertEqual(d.verdict, .deny)
+        XCTAssertTrue(d.reason!.contains("Insufficient available memory"))
+        XCTAssertTrue(PowerPolicy.decide(.voiceCloning, size: .short, preset: .balanced,
+                                         conditions: DeviceConditions(availableMemoryMB: nil)).allowed)
+        XCTAssertEqual(PowerPolicy.decide(.speechSynthesis, size: .short, preset: .balanced,
+                                          conditions: DeviceConditions(freeStorageMB: 50)).verdict, .deny)
+    }
+
+    func testEcoUsesSmallerChunks() {
+        let normal = PowerPolicy.decide(.speechSynthesis, size: .standard, preset: .balanced, conditions: DeviceConditions(battery: 0.9))
+        let eco = PowerPolicy.decide(.speechSynthesis, size: .standard, preset: .balanced, conditions: DeviceConditions(battery: 0.2))
+        XCTAssertLessThan(eco.maxChunkCharacters, normal.maxChunkCharacters)
+        XCTAssertTrue(eco.releaseIdleModels)
+    }
+
+    func testTextChunker() {
+        let text = "Hello there. This is a longer sentence that keeps going and going, with commas, until it is quite long indeed! Short. " + String(repeating: "word ", count: 80)
+        let chunks = TextChunker.chunks(text, maxCharacters: 60)
+        XCTAssertTrue(chunks.allSatisfy { $0.count <= 60 })
+        XCTAssertEqual(chunks.joined(separator: " ").split(separator: " ").count, text.split(separator: " ").count)
+    }
+
+    func testVoiceDiagnosticsAreActionable() {
+        let missing = VoiceEngineStatus(modelFilesPresent: true, encoderPresent: false, engineInitialized: false)
+        let f = VoiceDiagnostics.evaluate(engine: missing, conditions: DeviceConditions(battery: nil, lowPowerMode: true),
+                                          reference: nil, preset: .balanced, networkAllowed: true)
+        XCTAssertEqual(f.first?.title, "Voice encoder model is missing")
+        XCTAssertTrue(f.contains { $0.title == "Battery information is unavailable" && $0.severity == .info })
+        XCTAssertTrue(f.contains { $0.title == "Low Power Mode is on" && $0.severity == .info })
+        let ready = VoiceEngineStatus(modelFilesPresent: true, encoderPresent: true, engineInitialized: true)
+        let g = VoiceDiagnostics.evaluate(engine: ready, conditions: DeviceConditions(), reference: nil, preset: .balanced, networkAllowed: false)
+        XCTAssertTrue(g.contains { $0.title == "Voice model is ready" })
+        XCTAssertFalse(g.contains { $0.severity == .blocking })
     }
 
     func testFeatureRegistryHasNoDuplicateIDs() {

@@ -99,10 +99,10 @@ final class AudiobookModel {
 
     let renderer: SpeechRenderer
     let audio: AudioCoordinator
-    let resources: ResourceMonitor
+    let resources: AIResourceManager
     let settings: AppSettings
 
-    init(renderer: SpeechRenderer, audio: AudioCoordinator, resources: ResourceMonitor, settings: AppSettings) {
+    init(renderer: SpeechRenderer, audio: AudioCoordinator, resources: AIResourceManager, settings: AppSettings) {
         self.renderer = renderer
         self.audio = audio
         self.resources = resources

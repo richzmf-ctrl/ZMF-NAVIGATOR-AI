@@ -26,6 +26,8 @@ final class AppSettings {
     var pronunciation: PronunciationDictionary { didSet { save(pronunciation, "pronunciation") } }
     var vehicle: VehicleProfile { didSet { save(vehicle, "vehicle") } }
     var hasCompletedOnboarding: Bool { didSet { defaults.set(hasCompletedOnboarding, forKey: "onboarded") } }
+    /// Battery thresholds for Eco and Critical modes (application defaults, user-adjustable).
+    var powerThresholds: PowerThresholds { didSet { save(powerThresholds, "powerThresholds") } }
 
     init() {
         let d = UserDefaults.standard
@@ -47,6 +49,7 @@ final class AppSettings {
         pronunciation = Self.load(PronunciationDictionary.self, "pronunciation") ?? .init()
         vehicle = Self.load(VehicleProfile.self, "vehicle") ?? VehicleProfile.presets[0]
         hasCompletedOnboarding = d.bool(forKey: "onboarded")
+        powerThresholds = Self.load(PowerThresholds.self, "powerThresholds") ?? .default
     }
 
     private func save<T: Encodable>(_ v: T, _ key: String) {

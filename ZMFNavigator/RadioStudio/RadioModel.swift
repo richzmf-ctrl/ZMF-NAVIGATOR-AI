@@ -23,10 +23,10 @@ final class RadioModel {
     let llm: LocalLanguageModel
     let renderer: SpeechRenderer
     let audio: AudioCoordinator
-    let resources: ResourceMonitor
+    let resources: AIResourceManager
     let settings: AppSettings
 
-    init(llm: LocalLanguageModel, renderer: SpeechRenderer, audio: AudioCoordinator, resources: ResourceMonitor, settings: AppSettings) {
+    init(llm: LocalLanguageModel, renderer: SpeechRenderer, audio: AudioCoordinator, resources: AIResourceManager, settings: AppSettings) {
         self.llm = llm
         self.renderer = renderer
         self.audio = audio
@@ -162,7 +162,7 @@ final class RadioModel {
 
     func writeScript(_ kind: ProgramBlockKind, station: RadioStation, context: String) async throws -> [ScriptLine] {
         let prompt = PromptBuilder.radioSegmentPrompt(station: station, kind: kind, hosts: station.hosts, context: context)
-        let raw = try await resources.run(.languageModel, preset: settings.processingPreset) {
+        let raw = try await resources.run(.languageModel, size: .standard, label: "Writing script") {
             try await llm.generate(instructions: PromptBuilder.podcastSystemPrompt(), prompt: prompt)
         }
         var guardrail = RepetitionGuard()
