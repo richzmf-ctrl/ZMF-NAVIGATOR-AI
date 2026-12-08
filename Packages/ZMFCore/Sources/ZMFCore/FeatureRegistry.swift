@@ -60,6 +60,13 @@ public enum FeatureRegistry {
         .init(area: "Music", name: "Neural music / singing synthesis", status: .notImplemented, note: "No singing engine shipped; speech TTS is not used as singing."),
         .init(area: "Audiobook", name: "TXT/Markdown/EPUB (no DRM)/PDF import, chapters, dialogue", status: .tested, note: "PDF via PDFKit on device."),
         .init(area: "Audiobook", name: "Multi-voice chapter rendering, WAV export", status: .deviceVerificationRequired, note: "M4B export not implemented."),
+        .init(area: "Audiobook", name: "Mode 05 — Interactive story", status: .notImplemented, note: "Planned."),
+        .init(area: "Audiobook", name: "OCR for scanned PDFs", status: .notImplemented, note: ""),
+        // Journey + adventures
+        .init(area: "Journey", name: "Journey-length radio program, re-fit to ETA", status: .deviceVerificationRequired, note: "Scheduler unit tested."),
+        .init(area: "Journey", name: "Navigation prompts interrupt and restore entertainment", status: .deviceVerificationRequired, note: "Spoken content pauses, music ducks."),
+        .init(area: "Adventures", name: "Nearby discovery (parks, beaches, museums, fuel, EV, restrooms)", status: .externalAccessRequired, note: "Real MapKit places only; opening hours not verified."),
+        .init(area: "Adventures", name: "Generated multi-day itineraries and saved collections", status: .notImplemented, note: "Planned."),
         // Travel
         .init(area: "Travel", name: "10 search modes, fare status labels, ranking", status: .tested, note: ""),
         .init(area: "Travel", name: "True travel cost calculator, vehicle profiles", status: .tested, note: ""),
