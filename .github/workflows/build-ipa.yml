@@ -32,7 +32,12 @@ jobs:
           xcodebuild -version
       - name: swift test
         working-directory: Packages/ZMFCore
-        run: swift test 2>&1 | tee ../../core-test-log.txt
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee ../../core-test-log.txt
+          summary=$(grep -E "Executed [0-9]+ tests" ../../core-test-log.txt | tail -1)
+          echo "::notice title=ZMFCore tests::$summary"
+          grep -E "error: .*XCTAssert|: error: -\[" ../../core-test-log.txt | head -20 | while IFS= read -r l; do echo "::error::$l"; done || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
