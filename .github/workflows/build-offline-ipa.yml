@@ -1,0 +1,105 @@
+# Builds an unsigned, fully offline VoiceStudio IPA for iPhone/iPad.
+# All AI models are baked into the app, so after install it needs no computer,
+# no pairing and no internet connection. Sideload with your own Apple ID
+# (Sideloadly, AltStore, SideStore, etc.), which signs it on install.
+name: Build offline iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: 'Models to bake in: "all" (~3.7 GB, every feature), "core" (~0.6 GB: speech, dictate, transcribe, ZipVoice cloning), or comma-separated ids'
+        default: all
+        required: true
+  push:
+    branches: [main, 'claude/**']
+    paths:
+      - 'voicestudio/mobile/**'
+      - 'offline-ios/**'
+      - '.github/workflows/build-offline-ipa.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      MODELS: ${{ inputs.models || 'all' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches /Users/runner/Library/Android /usr/local/share/dotnet || true
+          df -h /
+
+      - name: Restore native runtimes
+        id: native-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: voicestudio/mobile/native/ios/build
+          key: ios-native-${{ hashFiles('voicestudio/mobile/native/pins.json', 'voicestudio/mobile/native/ios/**', '!voicestudio/mobile/native/ios/build/**') }}
+
+      - name: Build native runtimes (sherpa-onnx, onnxruntime, llama.cpp, OmniVoice)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          brew install cmake ninja 2>/dev/null || true
+          bash voicestudio/mobile/native/ios/build.sh ios
+
+      - name: Save native runtimes
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: voicestudio/mobile/native/ios/build
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec voicestudio/mobile/ios/VoiceStudio/project.yml
+
+      - name: Build unsigned iPhone app
+        run: |
+          xcodebuild -project voicestudio/mobile/ios/VoiceStudio/VoiceStudio.xcodeproj \
+            -scheme VoiceStudio -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/device/Build/Products/Release-iphoneos/VoiceStudio.app" "$RUNNER_TEMP/ipa/Payload/"
+          rm -rf "$RUNNER_TEMP/device"
+          df -h /
+
+      - name: Bake models into the app
+        run: |
+          python3 offline-ios/bundle_models.py \
+            --catalogue voicestudio/mobile/contract/models.json \
+            --contract voicestudio/mobile/contract \
+            --out "$RUNNER_TEMP/ipa/Payload/VoiceStudio.app/BundledModels" \
+            --models "$MODELS"
+          du -sh "$RUNNER_TEMP/ipa/Payload/VoiceStudio.app"
+
+      - name: Package IPA
+        run: |
+          cd "$RUNNER_TEMP/ipa"
+          # Models are already compressed; store them to keep packaging fast.
+          zip -qry -n .onnx:.gguf:.bin "$RUNNER_TEMP/VoiceStudio-offline-unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh "$RUNNER_TEMP/VoiceStudio-offline-unsigned.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceStudio-offline-unsigned-ipa
+          path: ${{ runner.temp }}/VoiceStudio-offline-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
