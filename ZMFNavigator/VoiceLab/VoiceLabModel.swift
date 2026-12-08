@@ -26,6 +26,9 @@ struct VoiceClip: Identifiable {
 @Observable
 final class VoiceLabModel {
     enum Step: Int, CaseIterable { case consent, samples, build, review }
+    /// Reference styles a Multi-Emotion profile can hold. "whisper" is experimental:
+    /// Pocket TTS is not verified to reproduce true whispering from it.
+    static let styleKeys = ["calm", "energetic", "serious", "expressive", "soft", "whisper"]
 
     var step: Step = .consent
     // Consent
@@ -44,6 +47,11 @@ final class VoiceLabModel {
     private(set) var error: String?
     private(set) var draft: VoiceProfile?
     private(set) var previewURL: URL?
+    /// Optional sentence typed by the user to test the new voice with unseen words.
+    var testSentence = ""
+    /// Conditioning imported from an existing compatible Pocket TTS voice file.
+    private(set) var importedConditioning: Data?
+    private(set) var importedName: String?
 
     let store: VoiceProfileStore
     let renderer: SpeechRenderer
@@ -67,6 +75,7 @@ final class VoiceLabModel {
         step = .consent
         ownerName = ""; ownerIsSelf = true; consentConfirmed = false
         displayName = ""; clips = []; status = ""; error = nil; draft = nil; previewURL = nil
+        testSentence = ""; importedConditioning = nil; importedName = nil
     }
 
     // MARK: Samples
@@ -91,7 +100,7 @@ final class VoiceLabModel {
                 clip.trimStart = max(0, first.lowerBound - 0.2)
                 clip.trimEnd = min(clip.duration, last.upperBound + 0.2)
             }
-            if mode == .multiEmotion { clip.style = ["calm", "energetic", "serious", "expressive"][min(clips.count, 3)] }
+            if mode == .multiEmotion { clip.style = Self.styleKeys[min(clips.count, Self.styleKeys.count - 1)] }
             clips.append(clip)
             status = "Added \(name)."
         } catch {
@@ -122,7 +131,7 @@ final class VoiceLabModel {
 
     func buildProfile() async {
         error = nil
-        guard !clips.isEmpty else { error = "Add at least one recording."; return }
+        guard !clips.isEmpty || importedConditioning != nil else { error = "Add at least one recording."; return }
         if !PocketTTSEngine.isFullyInstalled && !settings.allowModelDownloads {
             error = PocketTTSEngine.hasDownloadedFiles
                 ? "Voice encoder model is missing and model downloads are turned off. Turn on downloads in Settings ▸ Privacy, then run Repair Voice Engine."
@@ -133,7 +142,7 @@ final class VoiceLabModel {
         defer { isWorking = false }
         let id = draft?.id ?? UUID()
         do {
-            let groups: [String: [VoiceClip]] = mode == .multiEmotion ? Dictionary(grouping: clips, by: \.style) : ["default": clips]
+            let groups: [String: [VoiceClip]] = clips.isEmpty ? [:] : (mode == .multiEmotion ? Dictionary(grouping: clips, by: \.style) : ["default": clips])
             var conditioning: [String: String] = [:]
             var refNames: [String] = []
             var firstReport: ReferenceAudioReport?
@@ -155,6 +164,14 @@ final class VoiceLabModel {
                 let refName = "reference-\(style).wav.enc"
                 try store.writeFile(WAV.encode(samples: ref, sampleRate: PocketTTSEngine.sampleRate), name: refName, profile: id)
                 refNames.append(refName)
+            }
+            if let imported = importedConditioning, conditioning["default"] == nil {
+                try store.writeFile(imported, name: "conditioning-default.bin", profile: id)
+                conditioning["default"] = "conditioning-default.bin"
+            }
+            // Every profile has a default style: prefer calm, then the first recorded style.
+            if conditioning["default"] == nil, let fallback = conditioning["calm"] ?? conditioning.values.sorted().first {
+                conditioning["default"] = fallback
             }
             let name = displayName.trimmingCharacters(in: .whitespaces).isEmpty ? "\(ownerName)'s voice" : displayName
             var profile = VoiceProfile(
@@ -188,7 +205,8 @@ final class VoiceLabModel {
     private func generatePreview(_ profile: inout VoiceProfile) async throws {
         guard let cond = profile.conditioningFiles["default"] ?? profile.conditioningFiles.values.first else { return }
         let conditioning = try store.readFile(cond, profile: profile.id)
-        let text = Self.previewSentences.randomElement()!
+        let custom = testSentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = custom.isEmpty ? Self.previewSentences.randomElement()! : custom
         let samples = try await PocketTTSEngine.shared.synthesize(text: text, conditioning: conditioning, cacheKey: profile.id.uuidString)
         let wav = WAV.encode(samples: samples, sampleRate: PocketTTSEngine.sampleRate)
         try store.writeFile(wav, name: "preview.wav.enc", profile: profile.id)
@@ -223,6 +241,85 @@ final class VoiceLabModel {
     private func cleanupTemp() {
         if let u = previewURL { try? FileManager.default.removeItem(at: u) }
         previewURL = nil
+    }
+
+    // MARK: Importing an existing compatible voice
+
+    /// Imports a Pocket TTS voice file saved by FluidAudio (`saveClonedVoice`).
+    /// The file is validated by loading it with the engine before it is accepted.
+    func importVoiceFile(_ url: URL) async {
+        error = nil
+        isWorking = true
+        defer { isWorking = false }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            guard data.count > 1_000, data.count < 50_000_000 else {
+                throw NSError(domain: "ZMF", code: 4, userInfo: [NSLocalizedDescriptionKey: "This file isn't a Pocket TTS voice file."])
+            }
+            status = "Checking the voice file with the engine…"
+            try await PocketTTSEngine.shared.validateVoiceFile(data)
+            importedConditioning = data
+            importedName = url.lastPathComponent
+            status = "Imported \(url.lastPathComponent). Continue to build the profile."
+        } catch {
+            self.error = "This voice file could not be loaded: " + PocketTTSEngine.explain(error)
+            status = ""
+        }
+    }
+
+    // MARK: Whisper recordings (played back as recordings, never relabeled as synthesis)
+
+    func addWhisperRecording(profileID: UUID, from url: URL) async {
+        error = nil
+        do {
+            var s = try await AudioImporter.loadMono(url: url, sampleRate: PocketTTSEngine.sampleRate, maxSeconds: 120)
+            s = DSP.removeDC(s)
+            let report = ReferenceAudioAnalyzer.analyze(s, sampleRate: PocketTTSEngine.sampleRate)
+            if let first = report.speechSegments.first, let last = report.speechSegments.last {
+                let a = max(0, Int((first.lowerBound - 0.3) * Double(PocketTTSEngine.sampleRate)))
+                let b = min(s.count, Int((last.upperBound + 0.3) * Double(PocketTTSEngine.sampleRate)))
+                if b > a { s = Array(s[a..<b]) }
+            }
+            guard s.count > PocketTTSEngine.sampleRate else { throw AudioImportError.readFailed("the whisper recording is too short") }
+            let name = "whisper-\(UUID().uuidString.prefix(8)).wav.enc"
+            try store.writeFile(WAV.encode(samples: DSP.normalize(s, targetDBFS: -6), sampleRate: PocketTTSEngine.sampleRate), name: name, profile: profileID)
+            store.update(profileID) { $0.whisperRecordingFiles.append(name) }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func removeWhisperRecordings(profileID: UUID) {
+        guard let p = store.profile(profileID) else { return }
+        for f in p.whisperRecordingFiles { try? FileManager.default.removeItem(at: p.folder.appendingPathComponent(f)) }
+        store.update(profileID) { $0.whisperRecordingFiles = [] }
+    }
+
+    func setAvatar(profileID: UUID, imageData: Data) {
+        do {
+            try store.writeFile(imageData, name: "avatar.jpg.enc", profile: profileID)
+            store.update(profileID) { $0.avatarImageFile = "avatar.jpg.enc" }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    /// Speaks a sentence the user typed (new words, not from the reference) in a style.
+    func testSpeak(_ p: VoiceProfile, text: String, style: PerformanceStyle) async -> String? {
+        error = nil
+        let sel = VoiceSelection(id: "clone:\(p.id.uuidString)", name: p.displayName, engine: p.engine, profileID: p.id,
+                                 systemIdentifier: p.systemVoiceIdentifier)
+        do {
+            let r = try await resources.run(.speechSynthesis, size: .short, label: "Voice test") {
+                try await renderer.perform(text, voice: sel, usage: .privatePlayback, style: style,
+                                           chunkCharacters: resources.synthesisChunkCharacters)
+            }
+            PreviewPlayer.shared.play(r.audio)
+            return r.plan.label
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
     }
 
     // MARK: Non-cloned profiles

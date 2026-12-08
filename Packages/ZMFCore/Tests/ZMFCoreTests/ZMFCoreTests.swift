@@ -513,6 +513,174 @@ final class AssistantTests: XCTestCase {
         XCTAssertFalse(g.contains { $0.severity == .blocking })
     }
 
+    // MARK: Voice performance
+
+    func testWhisperIsNeverFaked() {
+        let p = PerformanceResolver.plan(.whispering, capabilities: .pocketTTS, availableKeys: ["default"], hasWhisperRecordings: false)
+        XCTAssertEqual(p.status, .substitute)
+        XCTAssertTrue(p.label.contains("not a true whisper"))
+        let rec = PerformanceResolver.plan(.whispering, capabilities: .pocketTTS, availableKeys: ["default"], hasWhisperRecordings: true)
+        XCTAssertEqual(rec.rendering, .recordedClips)
+        let ref = PerformanceResolver.plan(.whispering, capabilities: .pocketTTS, availableKeys: ["default", "whisper"], hasWhisperRecordings: false)
+        XCTAssertEqual(ref.status, .experimental)
+        XCTAssertEqual(ref.rendering, .synthesize(conditioningKey: "whisper"))
+    }
+
+    func testSingingUnavailableWithoutSingingModel() {
+        let p = PerformanceResolver.plan(.singing, capabilities: .pocketTTS, availableKeys: ["default"], hasWhisperRecordings: false)
+        XCTAssertEqual(p.rendering, .unavailable)
+        XCTAssertEqual(p.status, .unavailable)
+    }
+
+    func testStyleUsesMatchingConditioning() {
+        let p = PerformanceResolver.plan(.excitement, capabilities: .pocketTTS, availableKeys: ["default", "energetic"], hasWhisperRecordings: false)
+        XCTAssertEqual(p.rendering, .synthesize(conditioningKey: "energetic"))
+        XCTAssertEqual(p.status, .supported)
+        let q = PerformanceResolver.plan(.excitement, capabilities: .pocketTTS, availableKeys: ["default"], hasWhisperRecordings: false)
+        XCTAssertEqual(q.status, .substitute)
+        XCTAssertEqual(PerformanceResolver.capabilitySummary(.pocketTTS, availableKeys: ["default"], hasWhisperRecordings: false).count,
+                       PerformanceStyle.allCases.count)
+    }
+
+    // MARK: ASMR, soundstage and Final Cut
+
+    func testTriggerLibraryHasFortyCategoriesAndEveryProceduralOneMakesSound() {
+        XCTAssertGreaterThanOrEqual(TriggerKind.allCases.count, 40)
+        for k in TriggerKind.allCases {
+            let x = TriggerSynth.render(k, seconds: 12, sampleRate: 16_000, params: TriggerParams(intensity: 0.6, variation: 0.5, seed: 3))
+            XCTAssertEqual(x.count, 12 * 16_000)
+            XCTAssertTrue(x.allSatisfy { $0.isFinite }, "\(k) produced NaN/inf")
+            let peak = x.reduce(0) { max($0, abs($1)) }
+            if k.source == .procedural {
+                XCTAssertGreaterThan(peak, 0.05, "\(k) is silent")
+                XCTAssertLessThanOrEqual(peak, 0.51)
+            } else {
+                XCTAssertEqual(peak, 0, "voice-sourced trigger \(k) must not fake audio")
+            }
+        }
+    }
+
+    func testTriggersAreDeterministicPerSeed() {
+        let a = TriggerSynth.render(.woodenTapping, seconds: 3, sampleRate: 16_000, params: TriggerParams(seed: 9))
+        let b = TriggerSynth.render(.woodenTapping, seconds: 3, sampleRate: 16_000, params: TriggerParams(seed: 9))
+        XCTAssertEqual(a, b)
+    }
+
+    private func energy(_ x: [Float]) -> Float { x.reduce(0) { $0 + $1 * $1 } }
+
+    func testStereoPositioningLeftAndRight() {
+        let sr = 16_000
+        let tone = (0..<(sr * 2)).map { sinf(Float($0) * 0.2) * 0.3 }
+        for mode in SpatialMode.allCases {
+            let settings = MixSettings(sampleRate: sr, mic: .stereoASMR, room: .dry, spatial: mode, compression: false, masterFadeOut: 0)
+            let left = SoundstageMixer(clips: ["t": tone], placements: [Placement(clip: "t", start: 0, duration: 2, pan: -1)], duration: 2, settings: settings)
+            let lb = left.renderNext(frames: sr * 2)
+            XCTAssertGreaterThan(energy(lb.left), energy(lb.right) * 4, "\(mode) left")
+            let right = SoundstageMixer(clips: ["t": tone], placements: [Placement(clip: "t", start: 0, duration: 2, pan: 1)], duration: 2, settings: settings)
+            let rb = right.renderNext(frames: sr * 2)
+            XCTAssertGreaterThan(energy(rb.right), energy(rb.left) * 4, "\(mode) right")
+        }
+    }
+
+    func testLimiterAndBlockRendering() {
+        let sr = 16_000
+        let loud = [Float](repeating: 0.9, count: sr)
+        let settings = MixSettings(sampleRate: sr, mic: .podcast, room: .bedroom, ceilingDB: -6, masterFadeOut: 0.5)
+        let mixer = SoundstageMixer(clips: ["a": loud, "b": loud],
+                                    placements: [Placement(clip: "a", start: 0, duration: 3, loop: true), Placement(clip: "b", start: 1, duration: 2, loop: true)],
+                                    duration: 3, settings: settings)
+        var frames = 0
+        var peak: Float = 0
+        while !mixer.isFinished {
+            let b = mixer.renderNext(frames: 4_000)
+            frames += b.count
+            peak = max(peak, b.peak)
+        }
+        XCTAssertEqual(frames, 3 * sr)
+        XCTAssertLessThanOrEqual(peak, powf(10, -6 / 20) + 0.001)
+    }
+
+    func testOvernightPlanSeparatesVoiceFromAmbience() {
+        let show = ASMRSlate.show("A18")!
+        let host = CastMember(id: "h", name: "Zachary", role: .host, voiceID: "system:default")
+        let (doc, summary) = ASMRPlanner.plan(show.makeConfig(), cast: [host])
+        XCTAssertEqual(summary.targetSeconds, 8 * 3600)
+        XCTAssertLessThanOrEqual(summary.plannedVoiceSeconds, 20 * 60 + 30)
+        XCTAssertLessThanOrEqual(summary.contentSeconds, 60 * 60 + 200)
+        XCTAssertGreaterThan(summary.extendedAmbienceSeconds, 6.5 * 3600)
+        XCTAssertGreaterThan(summary.dialogueSegments, 0)
+        XCTAssertEqual(doc.ambience, .rainfall)
+        XCTAssertTrue(doc.segments.filter { $0.kind == .dialogue }.allSatisfy { $0.style == .whispering })
+    }
+
+    func testTriggerOnlyHasNoSpeech() {
+        let c = ASMRSlate.show("A15")!.makeConfig()
+        let (doc, summary) = ASMRPlanner.plan(c, cast: [])
+        XCTAssertEqual(summary.dialogueSegments, 0)
+        XCTAssertTrue(doc.segments.allSatisfy { $0.kind == .triggers })
+        XCTAssertGreaterThan(summary.plannedTriggerSeconds, 20 * 60)
+    }
+
+    func testSlateHasEighteenShows() {
+        XCTAssertEqual(ASMRSlate.shows.count, 18)
+        XCTAssertEqual(Set(ASMRSlate.shows.map(\.code)).count, 18)
+        XCTAssertTrue(ASMRSlate.show("A03")!.isSimulation)
+    }
+
+    func testMultiPerformerAlternatesAndTimelineMatchesTarget() {
+        let a = CastMember(id: "a", name: "Zachary", role: .host, voiceID: "x", pan: -0.8)
+        let b = CastMember(id: "b", name: "Nova", role: .guest, voiceID: "y", pan: 0.8)
+        var (doc, _) = ASMRPlanner.plan(ASMRSlate.show("A16")!.makeConfig(), cast: [a, b])
+        let speakers = doc.segments.compactMap(\.speakerID)
+        XCTAssertTrue(speakers.contains("a") && speakers.contains("b"))
+        // Pretend every dialogue segment was rendered.
+        for i in doc.segments.indices where doc.segments[i].kind == .dialogue {
+            doc.segments[i].audioFile = "seg\(i).wav"
+            doc.segments[i].renderedSeconds = doc.segments[i].plannedSeconds
+            doc.segments[i].status = .generated
+        }
+        doc.ending = .fadeToAmbience
+        let tl = TimelineBuilder.build(doc)
+        XCTAssertGreaterThanOrEqual(tl.duration, doc.targetMinutes * 60)
+        XCTAssertLessThan(tl.duration, doc.targetMinutes * 60 + 120)
+        XCTAssertTrue(tl.placements.contains { $0.track == "voice" && $0.pan < 0 })
+        XCTAssertTrue(tl.placements.contains { $0.track == "voice" && $0.pan > 0 })
+        XCTAssertTrue(tl.requiredClips.contains(TimelineBuilder.ambienceClip(doc.ambience!)))
+    }
+
+    func testEditingOneSegmentOnlyInvalidatesThatSegment() {
+        var doc = ProductionDocument(division: .talkShow, title: "T", topic: "x", cast: [CastMember(id: "h", name: "H", role: .host, voiceID: "v")],
+                                     segments: (0..<5).map { i in
+                                         var s = ProductionSegment(kind: .dialogue, speakerID: "h", text: "Line \(i)")
+                                         s.audioFile = "f\(i)"; s.renderedSeconds = 2; s.status = .approved
+                                         return s
+                                     }, targetMinutes: 1)
+        let target = doc.segments[2].id
+        doc.edit(target, text: "New line")
+        XCTAssertEqual(doc.pendingVoiceSegments.map(\.id), [target])
+        XCTAssertEqual(doc.segments.filter { $0.audioFile != nil }.count, 4)
+        doc.setStatus(doc.segments[0].id, .removed)
+        XCTAssertEqual(doc.activeSegments.count, 4)
+    }
+
+    func testASMRTimelineDropsLoudEffects() {
+        let doc = ProductionDocument(division: .asmr, title: "Quiet", topic: "x", cast: [],
+                                     segments: [ProductionSegment(kind: .effect, effect: .applause, plannedSeconds: 2),
+                                                ProductionSegment(kind: .effect, effect: .chime, plannedSeconds: 2)],
+                                     targetMinutes: 1, ending: .hardStop)
+        let tl = TimelineBuilder.build(doc)
+        XCTAssertFalse(tl.requiredClips.contains(TimelineBuilder.effectClip(.applause)))
+        XCTAssertTrue(tl.requiredClips.contains(TimelineBuilder.effectClip(.chime)))
+    }
+
+    func testEffectsRender() {
+        for e in SoundEffect.allCases {
+            let x = EffectSynth.render(e, seconds: 1.5, sampleRate: 16_000)
+            XCTAssertGreaterThan(x.reduce(0) { max($0, abs($1)) }, 0.1, "\(e)")
+            XCTAssertTrue(x.allSatisfy { $0.isFinite })
+        }
+    }
+
     func testFeatureRegistryHasNoDuplicateIDs() {
         let ids = FeatureRegistry.entries.map(\.id)
         XCTAssertEqual(Set(ids).count, ids.count)

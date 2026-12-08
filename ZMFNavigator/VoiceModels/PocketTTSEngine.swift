@@ -243,8 +243,18 @@ actor PocketTTSEngine {
         lastError = nil
     }
 
+    /// Drops cached conditioning for a profile (keys start with the profile id).
     func forget(cacheKey: String) {
-        voiceCache[cacheKey] = nil
+        voiceCache = voiceCache.filter { !$0.key.hasPrefix(cacheKey) }
+    }
+
+    /// Validates a serialized Pocket TTS voice file (e.g. one exported from
+    /// FluidAudio's `saveClonedVoice`) by loading it with the engine.
+    func validateVoiceFile(_ data: Data) async throws {
+        let m = try await ready()
+        let key = "validate-" + UUID().uuidString
+        _ = try voiceData(from: data, cacheKey: key, manager: m)
+        voiceCache[key] = nil
     }
 
     func releaseVoiceCache() { voiceCache.removeAll() }

@@ -36,7 +36,7 @@ struct ProfileView: View {
                     Text(s.processingPreset.summary).font(.caption).foregroundStyle(.secondary)
                     ResourceStatusView()
                     NavigationLink("Voice Diagnostics") { VoiceDiagnosticsView() }
-                    NavigationLink("Offline Center") { OfflineCenterView() }
+                    NavigationLink("Models & Downloads") { ModelManagerView() }
                 }
                 Section("Privacy") {
                     Toggle("Face ID / passcode lock", isOn: $s.biometricLock)
@@ -114,83 +114,6 @@ struct StorageRow: Identifiable {
     var id: String { name }
     var name: String
     var bytes: Int64
-}
-
-struct OfflineCenterView: View {
-    @Environment(AppModel.self) private var app
-    @State private var pocketState = "Checking…"
-    @State private var working = false
-    @State private var sizes: [StorageRow] = []
-
-    var body: some View {
-        Form {
-            Section {
-                LabeledContent("Status", value: pocketState)
-                LabeledContent("Installed size", value: AppFiles.format(AppFiles.size(of: PocketTTSEngine.modelDirectory)))
-                LabeledContent("License", value: "Kyutai Pocket TTS weights (CC-BY-4.0); FluidAudio Apache-2.0")
-                LabeledContent("Supports", value: "Voice cloning, speech synthesis")
-                if working { ProgressView("Downloading / loading…") }
-                Button(PocketTTSEngine.hasDownloadedFiles ? "Load / verify model" : "Download model (~770 MB)") {
-                    Task {
-                        working = true
-                        defer { working = false }
-                        do { try await PocketTTSEngine.shared.prepare(); pocketState = "Ready (on-device)" }
-                        catch { pocketState = "Failed: \(error.localizedDescription)" }
-                    }
-                }
-                .disabled(working || (!app.settings.allowModelDownloads && !PocketTTSEngine.hasDownloadedFiles))
-                Button("Delete model files", role: .destructive) {
-                    Task {
-                        await PocketTTSEngine.shared.unload()
-                        try? FileManager.default.removeItem(at: PocketTTSEngine.modelDirectory)
-                        refresh()
-                    }
-                }
-            } header: { Text("Voice model · Pocket TTS (Core ML)") } footer: {
-                Text("Downloads come from Hugging Face via FluidAudio. Integrity is checked by FluidAudio when loading; if loading fails, delete and re-download to repair.")
-            }
-            Section("Language model") {
-                LabeledContent("Apple Foundation Model", value: app.llm.availability.isAvailable ? "Ready" : "Unavailable")
-                Text(app.llm.availability.message).font(.caption)
-                Text("Managed and updated by iOS; runs on-device.").font(.caption2).foregroundStyle(.secondary)
-            }
-            Section("Speech recognition") {
-                LabeledContent("On-device recognition", value: app.transcriber.supportsOnDevice ? "Available" : "Not available for this language")
-            }
-            Section("Maps & routing") {
-                LabeledContent("Offline map regions", value: "Not available in v0.1")
-                LabeledContent("Offline routing graphs", value: "Not available in v0.1")
-                Text("Guidance continues on an already-calculated route without internet. New routes need MapKit online.").font(.caption)
-            }
-            Section("Your content") {
-                ForEach(sizes) { row in LabeledContent(row.name, value: AppFiles.format(row.bytes)) }
-                LabeledContent("Free space", value: AppFiles.format(AppFiles.freeSpaceBytes))
-                Button("Clear speech cache") { try? FileManager.default.removeItem(at: AppFiles.speechCache); refresh() }
-                Button("Clear radio buffer") { try? FileManager.default.removeItem(at: AppFiles.radio); refresh() }
-            }
-        }
-        .navigationTitle("Offline Center")
-        .zmfScreen()
-        .task { refresh() }
-    }
-
-    private func refresh() {
-        Task {
-            let st = await PocketTTSEngine.shared.state
-            switch st {
-            case .ready: pocketState = "Ready (on-device)"
-            case .preparing: pocketState = "Preparing…"
-            case .failed(let m): pocketState = "Failed: \(m)"
-            case .notInstalled: pocketState = PocketTTSEngine.hasDownloadedFiles ? "Downloaded (not loaded)" : "Not installed"
-            }
-        }
-        sizes = [StorageRow(name: "Voice profiles", bytes: AppFiles.size(of: AppFiles.voices)),
-                 StorageRow(name: "Podcasts", bytes: AppFiles.size(of: AppFiles.productions)),
-                 StorageRow(name: "Music", bytes: AppFiles.size(of: AppFiles.music)),
-                 StorageRow(name: "Audiobooks", bytes: AppFiles.size(of: AppFiles.audiobooks)),
-                 StorageRow(name: "Radio buffer", bytes: AppFiles.size(of: AppFiles.radio)),
-                 StorageRow(name: "Speech cache", bytes: AppFiles.size(of: AppFiles.speechCache))]
-    }
 }
 
 struct PrivacyCenterView: View {
