@@ -145,6 +145,13 @@ struct CloneWizard: View {
         }
     }
 
+    static func metrics(_ r: ReferenceAudioReport) -> String {
+        var text = String(format: "%.1f s total · %.1f s speech", r.durationSeconds, r.speechSeconds)
+        text += String(format: " · SNR ≈ %.0f dB · peak %.1f dBFS", Double(r.estimatedSNRdB), Double(r.peakDBFS))
+        if let p = r.medianPitchHz { text += String(format: " · pitch ≈ %.0f Hz", Double(p)) }
+        return text
+    }
+
     @ViewBuilder private func consent(_ lab: VoiceLabModel) -> some View {
         @Bindable var lab = lab
         Section("1 · Consent") {
@@ -204,10 +211,7 @@ struct CloneWizard: View {
                         Spacer()
                         StatusPill(text: clip.report.grade, color: clip.report.issues.isEmpty ? ZMFTheme.success : ZMFTheme.warning)
                     }
-                    Text(String(format: "%.1f s total · %.1f s speech · SNR ≈ %.0f dB · peak %.1f dBFS%@",
-                                clip.report.durationSeconds, clip.report.speechSeconds, clip.report.estimatedSNRdB, clip.report.peakDBFS,
-                                clip.report.medianPitchHz.map { String(format: " · pitch ≈ %.0f Hz", $0) } ?? ""))
-                        .font(.caption2).foregroundStyle(.secondary)
+                    Text(Self.metrics(clip.report)).font(.caption2).foregroundStyle(.secondary)
                     ForEach(clip.report.issues, id: \.self) { i in Text("• " + i.message).font(.caption2).foregroundStyle(ZMFTheme.warning) }
                     HStack {
                         Text("Trim").font(.caption)

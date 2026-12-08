@@ -107,23 +107,7 @@ struct AudiobookDetailView: View {
                         }
                     }
                 } header: { Text("Chapters") }
-                Section("Listening") {
-                    Picker("Speed", selection: Bindable(app.audio).playbackRate) {
-                        ForEach([0.75, 1.0, 1.25, 1.5, 2.0] as [Float], id: \.self) { Text("\($0, specifier: "%.2g")×").tag($0) }
-                    }
-                    Picker("Sleep timer", selection: $sleepMinutes) {
-                        Text("Off").tag(0)
-                        ForEach([5, 15, 30, 45, 60], id: \.self) { Text("\($0) min").tag($0) }
-                    }
-                    .onChange(of: sleepMinutes) { _, v in app.audio.sleepTimerEnd = v == 0 ? nil : Date().addingTimeInterval(Double(v * 60)) }
-                    Button("Add bookmark") { m.addBookmark(bookID: book.id, note: "Bookmark \(book.bookmarks.count + 1)") }
-                    ForEach(book.bookmarks) { bm in
-                        Button("\(bm.note): \(book.chapters[min(bm.chapter, book.chapters.count - 1)].title) at \(Int(bm.fraction * 100))%") {
-                            m.play(bookID: book.id, chapter: bm.chapter)
-                            Task { try? await Task.sleep(for: .milliseconds(400)); app.audio.seek(to: bm.fraction) }
-                        }
-                    }
-                }
+                listeningSection(book)
                 Section {
                     ForEach(Array(book.rendered.keys.sorted()), id: \.self) { i in
                         if let f = book.rendered[i] {
@@ -139,6 +123,53 @@ struct AudiobookDetailView: View {
             .zmfScreen()
         } else {
             Text("Book not found")
+        }
+    }
+
+    private static let speeds: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
+    private static let sleepChoices: [Int] = [5, 15, 30, 45, 60]
+
+    private func setSleep(_ minutes: Int) {
+        app.audio.sleepTimerEnd = minutes == 0 ? nil : Date().addingTimeInterval(Double(minutes * 60))
+    }
+
+    private func bookmarkTitle(_ bm: Bookmark, in book: Audiobook) -> String {
+        let index = min(bm.chapter, book.chapters.count - 1)
+        let percent = Int(bm.fraction * 100)
+        return bm.note + ": " + book.chapters[index].title + " at " + String(percent) + "%"
+    }
+
+    private func openBookmark(_ bm: Bookmark, in book: Audiobook) {
+        app.audiobooks.play(bookID: book.id, chapter: bm.chapter)
+        let audio = app.audio
+        let fraction = bm.fraction
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            audio.seek(to: fraction)
+        }
+    }
+
+    @ViewBuilder
+    private func listeningSection(_ book: Audiobook) -> some View {
+        Section("Listening") {
+            Picker("Speed", selection: Bindable(app.audio).playbackRate) {
+                ForEach(Self.speeds, id: \.self) { rate in
+                    Text(String(format: "%.2gx", Double(rate))).tag(rate)
+                }
+            }
+            Picker("Sleep timer", selection: $sleepMinutes) {
+                Text("Off").tag(0)
+                ForEach(Self.sleepChoices, id: \.self) { minutes in
+                    Text(String(minutes) + " min").tag(minutes)
+                }
+            }
+            .onChange(of: sleepMinutes) { _, v in setSleep(v) }
+            Button("Add bookmark") {
+                app.audiobooks.addBookmark(bookID: book.id, note: "Bookmark " + String(book.bookmarks.count + 1))
+            }
+            ForEach(book.bookmarks) { bm in
+                Button(bookmarkTitle(bm, in: book)) { openBookmark(bm, in: book) }
+            }
         }
     }
 
