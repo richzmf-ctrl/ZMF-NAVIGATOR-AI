@@ -1,0 +1,437 @@
+import XCTest
+@testable import ZMFCore
+
+final class NavigationTests: XCTestCase {
+    func testStateMachineHappyPath() {
+        var sm = NavigationStateMachine()
+        XCTAssertTrue(sm.handle(.beginSearch))
+        XCTAssertTrue(sm.handle(.routesReady))
+        XCTAssertTrue(sm.handle(.start))
+        XCTAssertEqual(sm.state, .navigating)
+        XCTAssertTrue(sm.handle(.leftRoute))
+        XCTAssertTrue(sm.handle(.rerouteRequested))
+        XCTAssertTrue(sm.handle(.rerouteFailed(offline: true)))
+        XCTAssertEqual(sm.state, .offline)
+        XCTAssertTrue(sm.handle(.rerouteRequested))
+        XCTAssertTrue(sm.handle(.rerouteSucceeded))
+        XCTAssertTrue(sm.handle(.gpsLost))
+        XCTAssertEqual(sm.state, .gpsUnavailable)
+        XCTAssertTrue(sm.handle(.gpsRestored))
+        XCTAssertTrue(sm.handle(.arrived))
+        XCTAssertTrue(sm.handle(.end))
+        XCTAssertEqual(sm.state, .ended)
+    }
+
+    func testStateMachineRejectsInvalidTransitions() {
+        var sm = NavigationStateMachine()
+        XCTAssertFalse(sm.handle(.start), "Cannot start without a route preview")
+        XCTAssertFalse(sm.handle(.arrived))
+        XCTAssertEqual(sm.state, .idle)
+    }
+
+    func testHaversineDistance() {
+        // ~1 degree of latitude
+        let d = Geo.distance(GeoPoint(latitude: 0, longitude: 0), GeoPoint(latitude: 1, longitude: 0))
+        XCTAssertEqual(d, 111_195, accuracy: 200)
+        XCTAssertEqual(Geo.bearing(from: GeoPoint(latitude: 0, longitude: 0), to: GeoPoint(latitude: 0, longitude: 1)), 90, accuracy: 0.01)
+    }
+
+    /// An L-shaped route: 1 km north, then 1 km east.
+    func makeRoute() -> (Polyline, [RouteStep]) {
+        let a = GeoPoint(latitude: 40.0, longitude: -75.0)
+        let b = GeoPoint(latitude: 40.008993, longitude: -75.0)
+        let c = GeoPoint(latitude: 40.008993, longitude: -74.988263)
+        let line = Polyline([a, b, c])
+        let steps = [
+            RouteStep(instruction: "Head north on Oak Street", maneuver: .depart, distanceMeters: 1000, maneuverDistanceAlong: 0),
+            RouteStep(instruction: "Turn right onto Main Street", maneuver: .right, distanceMeters: 1000, maneuverDistanceAlong: line.cumulative[1]),
+            RouteStep(instruction: "Arrive at your destination", maneuver: .arrive, distanceMeters: 0, maneuverDistanceAlong: line.length),
+        ]
+        return (line, steps)
+    }
+
+    func testTrackerProgressAndManeuverDistance() {
+        let (line, steps) = makeRoute()
+        XCTAssertEqual(line.length, 2000, accuracy: 5)
+        var tracker = RouteTracker(polyline: line, steps: steps, expectedTravelTime: 240)
+        // 500 m north, 8 m off the centerline
+        let p = line.coordinate(atDistance: 500)!
+        let fix = LocationFix(coordinate: GeoPoint(latitude: p.latitude, longitude: p.longitude + 0.0001), horizontalAccuracy: 5, course: 0, speed: 13)
+        let prog = tracker.update(with: fix)!
+        XCTAssertEqual(prog.distanceAlong, 500, accuracy: 5)
+        XCTAssertEqual(prog.distanceToNextManeuver, 500, accuracy: 6)
+        XCTAssertEqual(prog.currentStepIndex, 1)
+        XCTAssertEqual(prog.timeRemaining, 180, accuracy: 2)
+        XCTAssertFalse(prog.isOffRoute)
+        XCTAssertEqual(prog.gpsQuality, .excellent)
+    }
+
+    func testOffRouteNeedsConsecutiveFixes() {
+        let (line, steps) = makeRoute()
+        var tracker = RouteTracker(polyline: line, steps: steps, expectedTravelTime: 240)
+        let p = line.coordinate(atDistance: 300)!
+        let far = GeoPoint(latitude: p.latitude, longitude: p.longitude - 0.002) // ~170 m west
+        let f = LocationFix(coordinate: far, horizontalAccuracy: 5, course: 0, speed: 10)
+        XCTAssertFalse(tracker.update(with: f)!.isOffRoute)
+        XCTAssertFalse(tracker.update(with: f)!.isOffRoute)
+        XCTAssertTrue(tracker.update(with: f)!.isOffRoute)
+    }
+
+    func testInvalidGPSReturnsNil() {
+        let (line, steps) = makeRoute()
+        var tracker = RouteTracker(polyline: line, steps: steps, expectedTravelTime: 240)
+        XCTAssertNil(tracker.update(with: LocationFix(coordinate: line.points[0], horizontalAccuracy: -1)))
+    }
+
+    func testArrival() {
+        let (line, steps) = makeRoute()
+        var tracker = RouteTracker(polyline: line, steps: steps, expectedTravelTime: 240)
+        let end = line.coordinate(atDistance: line.length - 10)!
+        XCTAssertTrue(tracker.update(with: LocationFix(coordinate: end, horizontalAccuracy: 5))!.hasArrived)
+    }
+}
+
+final class AnnouncementTests: XCTestCase {
+    func testSpokenDistances() {
+        XCTAssertEqual(SpokenDistance.format(meters: 152.4, units: .imperial), "500 feet")
+        XCTAssertEqual(SpokenDistance.format(meters: 800, units: .imperial), "half a mile")
+        XCTAssertEqual(SpokenDistance.format(meters: 3218.7, units: .imperial), "2 miles")
+        XCTAssertEqual(SpokenDistance.format(meters: 240, units: .metric), "250 meters")
+        XCTAssertEqual(SpokenDistance.format(meters: 1500, units: .metric), "1.5 kilometers")
+    }
+
+    func testCoreTextIsDeterministicAndStylesNeverChangeIt() {
+        let core = AnnouncementPlanner.coreText(instruction: "Turn right onto Main Street", distance: 152.4, units: .imperial)
+        XCTAssertEqual(core, "In 500 feet, turn right onto Main Street.")
+        XCTAssertEqual(AnnouncementPlanner.coreText(instruction: "Merge onto I-95 N", distance: nil, units: .imperial), "Merge onto I-95 N.")
+
+        let steps = [
+            RouteStep(instruction: "Head north", maneuver: .depart, distanceMeters: 100, maneuverDistanceAlong: 0),
+            RouteStep(instruction: "Turn right onto Main Street", maneuver: .right, distanceMeters: 2000, maneuverDistanceAlong: 2000),
+        ]
+        for style in AnnouncementStyle.allCases where style != .silent {
+            var planner = AnnouncementPlanner(style: style)
+            let progress = RouteProgress(matchedCoordinate: GeoPoint(latitude: 0, longitude: 0), distanceAlong: 1850,
+                                         distanceRemaining: 150, timeRemaining: 10, fractionComplete: 0.9, currentStepIndex: 1,
+                                         distanceToNextManeuver: 150, crossTrackDistance: 0, isOffRoute: false, hasArrived: false,
+                                         gpsQuality: .good, displayHeading: 0)
+            let a = planner.announcement(for: progress, steps: steps, speed: 10)
+            XCTAssertNotNil(a, "style \(style)")
+            XCTAssertTrue(a!.spokenText.contains("turn right onto Main Street"), "style \(style) altered the instruction")
+            // the same stage is never repeated
+            XCTAssertNil(planner.announcement(for: progress, steps: steps, speed: 10))
+        }
+    }
+
+    func testSilentStyleSpeaksNothing() {
+        var planner = AnnouncementPlanner(style: .silent)
+        let steps = [RouteStep(instruction: "Turn left", maneuver: .left, distanceMeters: 500, maneuverDistanceAlong: 100)]
+        let progress = RouteProgress(matchedCoordinate: GeoPoint(latitude: 0, longitude: 0), distanceAlong: 50, distanceRemaining: 50,
+                                     timeRemaining: 5, fractionComplete: 0.5, currentStepIndex: 0, distanceToNextManeuver: 50,
+                                     crossTrackDistance: 0, isOffRoute: false, hasArrived: false, gpsQuality: .good, displayHeading: nil)
+        XCTAssertNil(planner.announcement(for: progress, steps: steps, speed: 10))
+    }
+
+    func testPronunciation() {
+        let dict = PronunciationDictionary(entries: ["Schuylkill": "SKOO-kill"])
+        XCTAssertEqual(dict.apply(to: "Merge onto Schuylkill Expressway"), "Merge onto SKOO-kill Expressway")
+    }
+}
+
+final class TravelTests: XCTestCase {
+    func testDrivingCostGasoline() {
+        var input = TripCostInput()
+        input.oneWayMiles = 300
+        input.roundTrip = true
+        input.travelers = 3
+        input.vehicle = VehicleProfile(name: "Car", powerTrain: .gasoline, milesPerGallon: 30, fuelPricePerGallon: 3.00)
+        input.tolls = 10
+        input.parking = 20
+        let r = TripCostCalculator.calculate(input)
+        // fuel: 600 mi / 30 mpg * $3 = $60; tolls 2 * 10 = 20; parking 20
+        XCTAssertEqual(r.total, 100, accuracy: 0.001)
+        XCTAssertEqual(r.perTraveler, 33.33, accuracy: 0.001)
+        XCTAssertEqual(r.legs, 2)
+    }
+
+    func testElectricCostAndTaxes() {
+        var input = TripCostInput()
+        input.oneWayMiles = 100
+        input.vehicle = VehicleProfile(name: "EV", powerTrain: .electric, milesPerKWh: 4, electricityPricePerKWh: 0.20)
+        input.accommodationPerNight = 100
+        input.nights = 2
+        input.taxRate = 0.1
+        let r = TripCostCalculator.calculate(input)
+        // charging 100/4*0.2 = 5; lodging 200; tax 20
+        XCTAssertEqual(r.total, 225, accuracy: 0.001)
+    }
+
+    func testUnavailablePriceCannotCarryAValue() {
+        let o = TravelOption(kind: .train, provider: "Amtrak", summary: "", totalPrice: 50, fareStatus: .unavailable, durationMinutes: 120)
+        XCTAssertNil(o.totalPrice)
+        let o2 = TravelOption(kind: .train, provider: "Amtrak", summary: "", totalPrice: nil, fareStatus: .userEstimate, durationMinutes: 120)
+        XCTAssertEqual(o2.fareStatus, .unavailable)
+    }
+
+    func testZeroBudgetOnlyIncludesVerifiedFree() {
+        let req = TravelRequest(origin: "A", destination: "B", departure: Date(), mode: .zeroBudget)
+        let opts = [
+            TravelOption(kind: .walking, provider: "Walk", summary: "", totalPrice: 0, fareStatus: .calculatedEstimate, durationMinutes: 300),
+            TravelOption(kind: .intercityBus, provider: "Bus", summary: "", totalPrice: nil, fareStatus: .unavailable, durationMinutes: 60),
+            TravelOption(kind: .driving, provider: "Car", summary: "", totalPrice: 12, fareStatus: .calculatedEstimate, durationMinutes: 40),
+        ]
+        let ranked = TravelRanker.rank(opts, for: req)
+        XCTAssertEqual(ranked.map(\.provider), ["Walk"])
+    }
+
+    func testCheapestPutsUnpricedLast() {
+        let req = TravelRequest(origin: "A", destination: "B", departure: Date(), mode: .cheapest)
+        let opts = [
+            TravelOption(kind: .flight, provider: "Air", summary: "", totalPrice: nil, fareStatus: .unavailable, durationMinutes: 60),
+            TravelOption(kind: .driving, provider: "Car", summary: "", totalPrice: 40, fareStatus: .calculatedEstimate, durationMinutes: 200),
+            TravelOption(kind: .intercityBus, provider: "Bus", summary: "", totalPrice: 25, fareStatus: .userEstimate, durationMinutes: 260),
+        ]
+        XCTAssertEqual(TravelRanker.rank(opts, for: req).map(\.provider), ["Bus", "Car", "Air"])
+        let fast = TravelRequest(origin: "A", destination: "B", departure: Date(), mode: .fastest)
+        XCTAssertEqual(TravelRanker.rank(opts, for: fast).first?.provider, "Air")
+    }
+
+    func testFareAging() {
+        let now = Date()
+        XCTAssertEqual(FareStatus.liveVerified(retrievedAt: now.addingTimeInterval(-7200)).aged(now: now).label, "Cached fare")
+    }
+
+    func testBookingLinksAreValid() {
+        let links = BookingLinkBuilder.links(for: TravelRequest(origin: "Philadelphia, PA", destination: "New York, NY", departure: Date()))
+        XCTAssertGreaterThanOrEqual(links.count, 5)
+        XCTAssertTrue(links.allSatisfy { $0.url.scheme == "https" })
+    }
+}
+
+final class AudioTests: XCTestCase {
+    func synthSpeechLike(seconds: Double, rate: Int = 16_000, noise: Float = 0.001) -> [Float] {
+        var rng = SeededRandom(seed: 3)
+        let n = Int(seconds * Double(rate))
+        return (0..<n).map { i in
+            let t = Float(i) / Float(rate)
+            // 0.6 s "syllable" bursts separated by 0.2 s of near-silence
+            let on = (t.truncatingRemainder(dividingBy: 0.8)) < 0.6
+            let tone = on ? 0.3 * sin(2 * .pi * 140 * t) + 0.1 * sin(2 * .pi * 280 * t) : 0
+            let nz = (Float(rng.next() % 2000) / 1000 - 1) * noise
+            return tone + nz
+        }
+    }
+
+    func testWAVRoundTrip() throws {
+        let x: [Float] = [0, 0.5, -0.5, 0.25]
+        let d = WAV.encode(samples: x, sampleRate: 24_000)
+        let back = try WAV.decode(d)
+        XCTAssertEqual(back.sampleRate, 24_000)
+        XCTAssertEqual(back.samples.count, 4)
+        XCTAssertEqual(back.samples[1], 0.5, accuracy: 0.001)
+    }
+
+    func testResample() {
+        let x = [Float](repeating: 0.1, count: 48_000)
+        XCTAssertEqual(DSP.resample(x, from: 48_000, to: 24_000).count, 24_000)
+    }
+
+    func testQualityAnalysisOnCleanSpeechLikeSignal() {
+        let x = synthSpeechLike(seconds: 8)
+        let r = ReferenceAudioAnalyzer.analyze(x, sampleRate: 16_000)
+        XCTAssertGreaterThan(r.speechSeconds, 4)
+        XCTAssertGreaterThan(r.estimatedSNRdB, 30)
+        XCTAssertFalse(r.issues.contains(.clipping))
+        XCTAssertFalse(r.issues.contains(.tooShort))
+        if let f0 = r.medianPitchHz { XCTAssertEqual(f0, 140, accuracy: 15) }
+    }
+
+    func testDetectsClippingAndShortness() {
+        let x = [Float](repeating: 1.0, count: 16_000)
+        let r = ReferenceAudioAnalyzer.analyze(x, sampleRate: 16_000)
+        XCTAssertTrue(r.issues.contains(.clipping))
+        XCTAssertTrue(r.issues.contains(.tooShort))
+    }
+
+    func testBestWindowIsBounded() {
+        let silence = [Float](repeating: 0, count: 16_000 * 10)
+        let speech = synthSpeechLike(seconds: 12)
+        let x = silence + speech
+        let w = ReferenceAudioAnalyzer.bestWindow(x, sampleRate: 16_000, maxSeconds: 10)
+        XCTAssertLessThanOrEqual(w.count, 160_000)
+        XCTAssertGreaterThanOrEqual(w.lowerBound, 150_000, "window should skip the leading silence")
+    }
+}
+
+final class MusicTests: XCTestCase {
+    func testCompositionIsDeterministic() {
+        let a = ProceduralComposer.compose(CompositionRequest(preset: .pop, seed: 42, targetSeconds: 30))
+        let b = ProceduralComposer.compose(CompositionRequest(preset: .pop, seed: 42, targetSeconds: 30))
+        XCTAssertEqual(a, b)
+        XCTAssertTrue(a.tracks.contains { $0.isDrums })
+        XCTAssertFalse(a.tracks.first { $0.name == "Lead" }!.notes.isEmpty)
+    }
+
+    func testAllPresetsCompose() {
+        for p in MusicPreset.allCases {
+            let c = ProceduralComposer.compose(CompositionRequest(preset: p, seed: 7, targetSeconds: 20))
+            XCTAssertGreaterThanOrEqual(c.bars, 8)
+            XCTAssertTrue(c.tracks.allSatisfy { $0.notes.allSatisfy { (0...127).contains($0.pitch) } }, "\(p)")
+        }
+    }
+
+    func testMIDIFileStructure() {
+        let c = ProceduralComposer.compose(CompositionRequest(preset: .electronic, seed: 1, targetSeconds: 15))
+        let d = [UInt8](MIDIWriter.write(c))
+        XCTAssertEqual(String(decoding: d[0..<4], as: UTF8.self), "MThd")
+        XCTAssertEqual(Int(d[10]) << 8 | Int(d[11]), c.tracks.count + 1)
+        XCTAssertEqual(MIDIWriter.vlq(0x0FFFFFFF), [0xFF, 0xFF, 0xFF, 0x7F])
+        XCTAssertEqual(MIDIWriter.vlq(0x40), [0x40])
+    }
+
+    func testRendererProducesBoundedAudio() {
+        let c = ProceduralComposer.compose(CompositionRequest(preset: .christmas, seed: 9, targetSeconds: 10))
+        let pcm = MusicRenderer.render(c, sampleRate: 22_050, maxSeconds: 4)
+        XCTAssertEqual(pcm.count, 4 * 22_050 * 2)
+        XCTAssertGreaterThan(DSP.peak(pcm), 0.05)
+        XCTAssertLessThanOrEqual(DSP.peak(pcm), 1.0)
+    }
+}
+
+final class ManuscriptTests: XCTestCase {
+    let sample = """
+    # The Long Road
+
+    Chapter 1
+    The car hummed along the highway. "Are we there yet?" Mia asked.
+    "Not even close," said Leo, grinning.
+    Leo said, "But the view is worth it."
+
+    Chapter 2
+    Night fell over the desert.
+    """
+
+    func testChapterDetection() {
+        let ch = ManuscriptParser.chapters(in: sample)
+        XCTAssertEqual(ch.map(\.title), ["Chapter 1", "Chapter 2"])
+    }
+
+    func testDialogueAttribution() {
+        let ch = ManuscriptParser.chapters(in: sample)
+        let segs = ManuscriptParser.segments(ch[0].body)
+        let dialogue = segs.filter { $0.kind == .dialogue }
+        XCTAssertEqual(dialogue.map { $0.speaker ?? "?" }, ["Mia", "Leo", "Leo"])
+        XCTAssertEqual(ManuscriptParser.characters(in: segs).first?.name, "Leo")
+    }
+
+    func testChunksRespectLimit() {
+        let text = String(repeating: "This is a sentence that goes on. ", count: 40)
+        let chunks = ManuscriptParser.chunks(text, maxCharacters: 120)
+        XCTAssertTrue(chunks.allSatisfy { $0.count <= 120 })
+        XCTAssertEqual(chunks.joined(separator: " ").split(separator: " ").count, text.split(separator: " ").count)
+    }
+
+    func testStoredZipEPUB() throws {
+        let files: [(String, String)] = [
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/container.xml", #"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#),
+            ("OEBPS/content.opf", #"<package><metadata><dc:title>Test Book</dc:title></metadata><manifest><item id="c1" href="c1.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>"#),
+            ("OEBPS/c1.xhtml", "<html><body><h1>Chapter 1</h1><p>Hello &amp; welcome.</p></body></html>"),
+        ]
+        let zip = try ZipArchive(data: makeStoredZip(files), inflater: nil)
+        let book = try EPUBReader.read(zip)
+        XCTAssertEqual(book.title, "Test Book")
+        XCTAssertTrue(book.text.contains("Hello & welcome."))
+        XCTAssertEqual(ManuscriptParser.chapters(in: book.text).first?.title, "Chapter 1")
+    }
+
+    func makeStoredZip(_ files: [(String, String)]) -> Data {
+        var out: [UInt8] = [], central: [UInt8] = []
+        func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)] }
+        func le32(_ v: Int) -> [UInt8] { le16(v & 0xFFFF) + le16((v >> 16) & 0xFFFF) }
+        for (name, body) in files {
+            let n = Array(name.utf8), b = Array(body.utf8)
+            let offset = out.count
+            out += le32(0x04034B50) + le16(20) + le16(0) + le16(0) + le16(0) + le16(0) + le32(0) + le32(b.count) + le32(b.count) + le16(n.count) + le16(0) + n + b
+            central += le32(0x02014B50) + le16(20) + le16(20) + le16(0) + le16(0) + le16(0) + le16(0) + le32(0) + le32(b.count) + le32(b.count)
+            central += le16(n.count) + le16(0) + le16(0) + le16(0) + le16(0) + le32(0) + le32(offset) + n
+        }
+        let cdOffset = out.count
+        out += central
+        out += le32(0x06054B50) + le16(0) + le16(0) + le16(files.count) + le16(files.count) + le32(central.count) + le32(cdOffset) + le16(0)
+        return Data(out)
+    }
+}
+
+final class ProductionTests: XCTestCase {
+    func testScriptParserKeepsKnownSpeakers() {
+        let raw = """
+        **Max:** Welcome to the show!
+        Rae: Thanks, Max. (smiles) Today we talk about road trips.
+        Narrator: this line has no speaker on the cast
+        and this continues Rae's turn.
+        """
+        let lines = ScriptParser.parse(raw, speakers: ["Max", "Rae"])
+        XCTAssertEqual(lines.map(\.speaker), ["Max", "Rae"])
+        XCTAssertFalse(lines[1].text.contains("(smiles)"))
+    }
+
+    func testRepetitionGuard() {
+        var g = RepetitionGuard()
+        XCTAssertTrue(g.accept(ScriptLine(speaker: "A", text: "Welcome to the show, everyone.")))
+        XCTAssertFalse(g.accept(ScriptLine(speaker: "B", text: "Welcome to the show again!")))
+        XCTAssertTrue(g.accept(ScriptLine(speaker: "A", text: "The interstate system was planned in the fifties.")))
+        XCTAssertFalse(g.accept(ScriptLine(speaker: "B", text: "The interstate system was planned in the fifties.")))
+    }
+
+    func testEpisodePlan() {
+        let p = EpisodePlanner.plan(minutes: 25)
+        XCTAssertEqual(p.targetWords, 3750)
+        XCTAssertGreaterThanOrEqual(p.sections, 2)
+    }
+
+    func testJourneySchedulerFillsDuration() {
+        let station = RadioStation.defaults()[9]
+        let plan = JourneyScheduler.plan(durationSeconds: 3 * 3600, station: station, includeAudiobook: true)
+        let total = plan.reduce(0) { $0 + $1.targetSeconds }
+        XCTAssertEqual(total, 3 * 3600, accuracy: 60)
+        XCTAssertEqual(plan.first?.kind, .stationID)
+        XCTAssertEqual(plan.last?.kind, .arrival)
+        let adjusted = JourneyScheduler.adjust(plan, playedCount: 3, newRemainingSeconds: 1800, station: station)
+        XCTAssertEqual(Array(adjusted.prefix(3)), Array(plan.prefix(3)))
+    }
+
+    func testTenDefaultStations() {
+        XCTAssertEqual(RadioStation.defaults().map(\.callsign).last, "ZMF 10")
+    }
+}
+
+final class AssistantTests: XCTestCase {
+    func testCommands() {
+        XCTAssertEqual(CommandParser.parse("Find the cheapest way to New York City."),
+                       .travelSearch(destination: "New York City", mode: .cheapest, budget: nil))
+        XCTAssertEqual(CommandParser.parse("Take me somewhere interesting within a $50 budget."), .adventure(budget: 50))
+        XCTAssertEqual(CommandParser.parse("Start my favorite radio station."), .playStation(query: "favorite"))
+        XCTAssertEqual(CommandParser.parse("Create a podcast about Marvel movies."), .createPodcast(topic: "Marvel movies"))
+        XCTAssertEqual(CommandParser.parse("Read the next chapter of my audiobook."), .readNextChapter)
+        XCTAssertEqual(CommandParser.parse("Switch navigation to my own voice."), .switchNavigationVoice(profile: "self"))
+        XCTAssertEqual(CommandParser.parse("Find a rest stop along my route."), .findAlongRoute(category: "rest stop"))
+        XCTAssertEqual(CommandParser.parse("Navigate to 1600 Pennsylvania Ave"), .navigate(destination: "1600 Pennsylvania Ave"))
+        XCTAssertEqual(CommandParser.parse("Take me home"), .navigate(destination: "Home"))
+        if case .conversation = CommandParser.parse("Tell me about the Grand Canyon") {} else { XCTFail() }
+    }
+
+    func testResourcePolicy() {
+        let hot = DeviceConditions(thermal: .critical)
+        XCTAssertFalse(ResourcePolicy.decide(.languageModel, preset: .studio, conditions: hot).allowed)
+        let driving = DeviceConditions(isNavigating: true)
+        XCTAssertFalse(ResourcePolicy.decide(.voiceCloning, preset: .travel, conditions: driving).allowed)
+        XCTAssertTrue(ResourcePolicy.decide(.speechSynthesis, preset: .travel, conditions: driving).allowed)
+        XCTAssertFalse(ResourcePolicy.decide(.languageModel, preset: .balanced, conditions: DeviceConditions(), activeLargeModels: 1).allowed)
+    }
+
+    func testFeatureRegistryHasNoDuplicateIDs() {
+        let ids = FeatureRegistry.entries.map(\.id)
+        XCTAssertEqual(Set(ids).count, ids.count)
+    }
+}
