@@ -44,6 +44,8 @@ final class AppModel {
     let audiobooks: AudiobookModel
     let travel: TravelModel
     let jarvis: JarvisModel
+    let productions: ProductionStore
+    let finalCut: FinalCutEngine
     let container: ModelContainer
 
     /// Pending action from Siri / Shortcuts.
@@ -77,6 +79,9 @@ final class AppModel {
         self.audiobooks = AudiobookModel(renderer: renderer, audio: audio, resources: resources, settings: settings)
         self.travel = TravelModel(settings: settings, location: location)
         self.jarvis = JarvisModel(llm: llm, settings: settings)
+        let productions = ProductionStore()
+        self.productions = productions
+        self.finalCut = FinalCutEngine(store: productions, renderer: renderer, resources: resources, llm: llm, settings: settings)
         self.isLocked = settings.biometricLock
         if let c = try? ModelContainer(for: SavedPlace.self) {
             self.container = c
@@ -144,6 +149,7 @@ final class AppModel {
         radio.reload()
         podcasts.reload()
         audiobooks.reload()
+        productions.reload()
     }
 }
 

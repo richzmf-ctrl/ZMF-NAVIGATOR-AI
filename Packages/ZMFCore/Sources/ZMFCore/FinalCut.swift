@@ -186,6 +186,7 @@ public enum EndingBehavior: String, Codable, Sendable, CaseIterable, Identifiabl
 public enum ScriptAuthor: String, Codable, Sendable {
     case languageModel = "Written by the on-device language model"
     case template = "Built from ZMF templates (no language model)"
+    case mixed = "Language model, with template lines where it returned too few"
     case user = "Written by you"
 }
 
@@ -220,6 +221,8 @@ public struct ProductionDocument: Codable, Sendable, Identifiable, Equatable {
     public var artworkSymbol: String
     public var isFavorite: Bool
     public var qaReport: QAReport?
+    /// Per-trigger intensity, variation, level and position (ASMR).
+    public var triggerSettings: [TriggerSetting]
 
     public init(id: UUID = UUID(), division: ProductionDivision, title: String, showID: String? = nil, season: Int = 1, episode: Int = 1,
                 topic: String, summary: String = "", cast: [CastMember], segments: [ProductionSegment] = [], mix: MixSettings = MixSettings(),
@@ -231,6 +234,53 @@ public struct ProductionDocument: Codable, Sendable, Identifiable, Equatable {
         self.musicPreset = musicPreset; self.targetMinutes = targetMinutes; self.ending = ending; self.isSimulation = isSimulation
         self.author = author; self.stage = .executiveProducer; self.createdAt = Date(); self.updatedAt = Date()
         self.exportedFile = nil; self.exportedSeconds = nil; self.artworkSymbol = artworkSymbol; self.isFavorite = false; self.qaReport = nil
+        self.triggerSettings = []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, schemaVersion, division, title, showID, season, episode, topic, summary, cast, segments, mix, ambience, ambienceGainDB
+        case musicPreset, targetMinutes, ending, isSimulation, author, stage, createdAt, updatedAt, exportedFile, exportedSeconds
+        case artworkSymbol, isFavorite, qaReport, triggerSettings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        division = try c.decode(ProductionDivision.self, forKey: .division)
+        title = try c.decode(String.self, forKey: .title)
+        showID = try c.decodeIfPresent(String.self, forKey: .showID)
+        season = try c.decodeIfPresent(Int.self, forKey: .season) ?? 1
+        episode = try c.decodeIfPresent(Int.self, forKey: .episode) ?? 1
+        topic = try c.decodeIfPresent(String.self, forKey: .topic) ?? ""
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        cast = try c.decodeIfPresent([CastMember].self, forKey: .cast) ?? []
+        segments = try c.decodeIfPresent([ProductionSegment].self, forKey: .segments) ?? []
+        mix = try c.decodeIfPresent(MixSettings.self, forKey: .mix) ?? MixSettings()
+        ambience = try c.decodeIfPresent(TriggerKind.self, forKey: .ambience)
+        ambienceGainDB = try c.decodeIfPresent(Float.self, forKey: .ambienceGainDB) ?? -18
+        musicPreset = try c.decodeIfPresent(MusicPreset.self, forKey: .musicPreset)
+        targetMinutes = try c.decodeIfPresent(Double.self, forKey: .targetMinutes) ?? 10
+        ending = try c.decodeIfPresent(EndingBehavior.self, forKey: .ending) ?? .fadeOut
+        isSimulation = try c.decodeIfPresent(Bool.self, forKey: .isSimulation) ?? false
+        author = try c.decodeIfPresent(ScriptAuthor.self, forKey: .author) ?? .template
+        stage = try c.decodeIfPresent(PipelineStage.self, forKey: .stage) ?? .executiveProducer
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        exportedFile = try c.decodeIfPresent(String.self, forKey: .exportedFile)
+        exportedSeconds = try c.decodeIfPresent(Double.self, forKey: .exportedSeconds)
+        artworkSymbol = try c.decodeIfPresent(String.self, forKey: .artworkSymbol) ?? "waveform"
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        qaReport = try c.decodeIfPresent(QAReport.self, forKey: .qaReport)
+        triggerSettings = try c.decodeIfPresent([TriggerSetting].self, forKey: .triggerSettings) ?? []
+    }
+
+    public func triggerParams(_ k: TriggerKind) -> (TriggerParams, Float) {
+        let s = triggerSettings.first { $0.kind == k }
+        // Stable across launches (hashValue is randomly seeded per process).
+        let seed = id.uuidString.unicodeScalars.reduce(UInt64(1469598103934665603)) { ($0 ^ UInt64($1.value)) &* 1099511628211 }
+            &+ UInt64(TriggerKind.allCases.firstIndex(of: k) ?? 0)
+        return (TriggerParams(intensity: s?.intensity ?? 0.5, variation: s?.variation ?? 0.5, seed: seed), s?.gainDB ?? 0)
     }
 
     public func member(_ id: String?) -> CastMember? { cast.first { $0.id == id } }

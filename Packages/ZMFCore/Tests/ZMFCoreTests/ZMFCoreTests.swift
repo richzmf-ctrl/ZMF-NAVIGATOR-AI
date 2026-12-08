@@ -681,6 +681,18 @@ final class AssistantTests: XCTestCase {
         }
     }
 
+    func testSeamlessLoopHasNoJumpAtTheSeam() {
+        let sr = 16_000
+        let x = TriggerSynth.loop(.rainfall, seconds: 6, sampleRate: sr, params: TriggerParams(seed: 4), crossfade: 1)
+        XCTAssertEqual(x.count, 6 * sr)
+        // The step across the loop point is no larger than typical sample-to-sample steps.
+        let seam = abs(x[0] - x[x.count - 1])
+        var steps: [Float] = []
+        for i in stride(from: 1, to: x.count, by: 97) { steps.append(abs(x[i] - x[i - 1])) }
+        let typical = steps.sorted()[steps.count * 99 / 100]
+        XCTAssertLessThanOrEqual(seam, typical * 1.5 + 0.01)
+    }
+
     func testFeatureRegistryHasNoDuplicateIDs() {
         let ids = FeatureRegistry.entries.map(\.id)
         XCTAssertEqual(Set(ids).count, ids.count)

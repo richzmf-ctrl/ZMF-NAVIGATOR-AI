@@ -426,6 +426,7 @@ public enum ASMRPlanner {
                                      ambienceGainDB: c.ambienceGainDB, targetMinutes: c.runtime.minutes, ending: c.ending,
                                      isSimulation: c.isSimulation, author: .template, artworkSymbol: "moon.zzz")
         doc.stage = .writersRoom
+        doc.triggerSettings = c.triggers
         let extended = max(0, target - t)
         let summary = ASMRPlanSummary(targetSeconds: target, contentSeconds: t, plannedVoiceSeconds: voice,
                                       plannedTriggerSeconds: trig, extendedAmbienceSeconds: c.ending == .fadeToAmbience || c.ending == .silentEnding ? extended : 0,

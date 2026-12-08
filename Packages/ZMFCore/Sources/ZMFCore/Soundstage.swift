@@ -907,3 +907,32 @@ public final class SoundstageMixer {
         return StereoBlock(left: left, right: right)
     }
 }
+
+// MARK: - Seamless loops
+
+public enum LoopTools {
+    /// Turns `x` into a loop of `x.count - crossfadeFrames` samples whose end flows
+    /// into its start (equal-power crossfade), so ambience can loop for hours
+    /// without a click.
+    public static func seamless(_ x: [Float], crossfadeFrames: Int) -> [Float] {
+        let cf = max(1, min(crossfadeFrames, x.count / 3))
+        let n = x.count - cf
+        guard n > cf else { return x }
+        var out = Array(x[0..<n])
+        for i in 0..<cf {
+            let a: Float = Float(i) / Float(cf)
+            let fadeIn: Float = sin(a * Float.pi / 2)
+            let fadeOut: Float = cos(a * Float.pi / 2)
+            out[i] = x[n + i] * fadeOut + x[i] * fadeIn
+        }
+        return out
+    }
+}
+
+extension TriggerSynth {
+    /// A trigger rendered as a seamless loop of `seconds`.
+    public static func loop(_ kind: TriggerKind, seconds: Double, sampleRate: Int, params: TriggerParams, crossfade: Double = 3) -> [Float] {
+        let x = render(kind, seconds: seconds + crossfade, sampleRate: sampleRate, params: params)
+        return LoopTools.seamless(x, crossfadeFrames: Int(crossfade * Double(sampleRate)))
+    }
+}
